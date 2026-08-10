@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.5](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.3.5) (2026-08-10)
+
+### ✨ Features
+
+- Error dialogs now route users to GitHub issues with the bug report pre-filled (app version, error message, and debug info), and the repo ships launcher-specific bug and feature-request templates.
+
+### 🐛 Bugfixes
+
+- The home screen no longer silently pre-selects a modpack — users must pick one from the dropdown before install, so the wrong pack can't be installed by accident.
+- The mandatory-update modal now shows the real download error instead of a generic message.
+
 ## [1.3.0](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.3.0) (2026-08-07)
 
 ### ✨ Features
