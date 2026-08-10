@@ -64,7 +64,11 @@ async function startUpdate() {
 	} catch (err) {
 		console.error('Failed to download and install update:', err)
 		downloadError.value =
-			err instanceof Error ? err.message : 'An error occurred during update installation.'
+			typeof err === 'string' && err.trim()
+				? err
+				: err instanceof Error && err.message
+					? err.message
+					: 'An error occurred during update installation.'
 		stage.value = 'available'
 	}
 }

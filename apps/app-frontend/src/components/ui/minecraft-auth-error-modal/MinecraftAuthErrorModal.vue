@@ -1,15 +1,10 @@
 <script setup lang="ts">
-import {
-	CheckIcon,
-	CopyIcon,
-	DropdownIcon,
-	LogInIcon,
-	MessagesSquareIcon,
-	WrenchIcon,
-} from '@modrinth/assets'
+import { CheckIcon, CopyIcon, DropdownIcon, LogInIcon, WrenchIcon } from '@modrinth/assets'
 import { Admonition, ButtonStyled, Collapsible, NewModal } from '@modrinth/ui'
+import { getVersion } from '@tauri-apps/api/app'
 import { computed, ref } from 'vue'
 
+import { BugIcon } from '@/assets/icons'
 import { hide_ads_window, show_ads_window } from '@/helpers/ads.js'
 import { login as login_flow, set_default_user } from '@/helpers/auth.js'
 import { handleSevereError } from '@/store/error.js'
@@ -19,6 +14,37 @@ import { findMinecraftAuthError, type MinecraftAuthError } from './minecraft-aut
 const modal = ref<InstanceType<typeof NewModal>>()
 const rawError = ref<string>('')
 const matchedError = ref<MinecraftAuthError | null>(null)
+const appVersion = ref('')
+getVersion()
+	.then((v) => {
+		appVersion.value = v
+	})
+	.catch(() => {})
+
+// Pre-fill the GitHub bug report template with the sign-in error so users
+// don't have to copy anything by hand.
+const issueUrl = computed(() => {
+	const params = new URLSearchParams()
+	params.set('template', 'bug-report.yml')
+	params.set('title', 'Sign in Failed')
+	if (appVersion.value) {
+		params.set('version', appVersion.value)
+	}
+	params.set('describe', rawError.value.slice(0, 1500))
+	params.set(
+		'context',
+		[
+			`**Ayin Launcher version:** ${appVersion.value || 'unknown'}`,
+			'',
+			'```',
+			rawError.value,
+			'```',
+		]
+			.join('\n')
+			.slice(0, 3000),
+	)
+	return `https://github.com/Ayinaki/AyinLauncher/issues/new?${params.toString()}`
+})
 const debugCollapsed = ref(true)
 const copied = ref(false)
 const loadingSignIn = ref(false)
@@ -128,8 +154,11 @@ async function copyToClipboard(text: string) {
 								href="https://www.minecraft.net/en-us/login"
 								>Minecraft Login</a
 							>
-							and signing in, as it may prompt you with the necessary steps. You can also contact
-							support and we can look into it further.
+							and signing in, as it may prompt you with the necessary steps. You can also open an
+							<a class="text-info font-medium underline hover:underline" :href="issueUrl"
+								>issue on GitHub</a
+							>
+							and we can look into it further.
 						</p>
 					</div>
 				</template>
@@ -138,9 +167,7 @@ async function copyToClipboard(text: string) {
 			<!-- Action buttons -->
 			<div class="flex items-center gap-2">
 				<ButtonStyled>
-					<a href="https://support.modrinth.com" class="!w-full" @click="modal?.hide()">
-						<MessagesSquareIcon /> Contact support
-					</a>
+					<a :href="issueUrl" class="!w-full" @click="modal?.hide()"> <BugIcon /> Report issue </a>
 				</ButtonStyled>
 				<ButtonStyled color="brand">
 					<button :disabled="loadingSignIn" class="!w-full" @click="signInAgain">

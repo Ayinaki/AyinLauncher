@@ -1,41 +1,41 @@
-name: 🎮 Bug with Modrinth App
-description: For issues with Modrinth App.
-labels: [app]
+name: 🐛 Bug report
+description: File a bug report for the Ayin Launcher.
+labels: [bug]
 type: 'bug'
 body:
   - type: checkboxes
     attributes:
       label: Please confirm the following.
       options:
-        - label: I checked the [existing issues](https://github.com/modrinth/code/issues?q=is%3Aissue) for duplicate problems
+        - label: I checked the [existing issues](https://github.com/Ayinaki/AyinLauncher/issues?q=is%3Aissue) for duplicate problems
           required: true
-        - label: I have tried resolving the issue using the [support portal](https://support.modrinth.com)
-          required: true
-        - label: I have ensured my Modrinth App installation is up to date
+        - label: I am using the latest version of the launcher (from the [latest release](https://github.com/Ayinaki/AyinLauncher/releases/latest))
           required: true
   - type: input
     id: version
     attributes:
-      label: What version of the Modrinth App are you using?
-      description: Find this in ⚙️ Settings (bottom right) -> After Modrinth App (bottom left)
+      label: What version of the Ayin Launcher are you using?
+      description: For example, 1.3.0
     validations:
       required: true
   - type: dropdown
     id: oses
     attributes:
-      label: What operating systems are you seeing the problem on?
+      label: What operating system are you seeing the problem on?
       multiple: true
       options:
         - Windows
-        - MacOS
+        - macOS
         - Linux
   - type: textarea
+    id: describe
     attributes:
       label: Describe the bug
-      description: A clear and concise description of what the bug is. Include screenshots if applicable.
+      description: A clear and concise description of what the bug is. Include screenshots or logs if applicable.
     validations:
       required: true
   - type: textarea
+    id: steps
     attributes:
       label: Steps to reproduce
       description: Steps to reproduce the behavior.
@@ -47,14 +47,16 @@ body:
     validations:
       required: false
   - type: textarea
+    id: expected
     attributes:
       label: Expected behavior
       description: A clear and concise description of what you expected to happen.
     validations:
       required: false
   - type: textarea
+    id: context
     attributes:
       label: Additional context
-      description: Add any other context about the problem here.
+      description: Add any other context about the problem here (logs, debug information, etc.).
     validations:
       required: false
