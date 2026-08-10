@@ -1,5 +1,6 @@
 export { default as AddProjectImage } from './add-project.svg'
 export { default as SwapIcon } from './arrow-left-right.svg'
+export { default as BugIcon } from './bug.svg'
 export { default as MenuIcon } from './menu.svg'
 export { default as ChatIcon } from './messages-square.svg'
 export { default as VersionIcon } from './milestone.svg'

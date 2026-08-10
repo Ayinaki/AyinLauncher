@@ -10,9 +10,10 @@ import {
 	XIcon,
 } from '@modrinth/assets'
 import { ButtonStyled, Collapsible, injectNotificationManager } from '@modrinth/ui'
+import { getVersion } from '@tauri-apps/api/app'
 import { computed, ref } from 'vue'
 
-import { ChatIcon } from '@/assets/icons'
+import { BugIcon } from '@/assets/icons'
 import ModalWrapper from '@/components/ui/modal/ModalWrapper.vue'
 import { trackEvent } from '@/helpers/analytics'
 import { login as login_flow, set_default_user } from '@/helpers/auth.js'
@@ -29,7 +30,42 @@ const errorCollapsed = ref(false)
 
 const title = ref('An error occurred')
 const errorType = ref('unknown')
-const supportLink = ref('https://discord.gg/ayin')
+// There is no support server for the launcher — direct users to GitHub
+// issues instead, pre-filling the bug report template with the error
+// message and debug info so they don't have to copy anything by hand.
+const GITHUB_ISSUES_URL = 'https://github.com/Ayinaki/AyinLauncher/issues'
+const MICROSOFT_SIGNIN_HELP_URL =
+	'https://help.minecraft.net/hc/en-us/articles/27201635294861-Troubleshooting-Minecraft-Sign-in-Issues'
+const appVersion = ref('')
+getVersion()
+	.then((v) => {
+		appVersion.value = v
+	})
+	.catch(() => {})
+
+const issueUrl = computed(() => {
+	const params = new URLSearchParams()
+	params.set('template', 'bug-report.yml')
+	params.set('title', title.value)
+	if (appVersion.value) {
+		params.set('version', appVersion.value)
+	}
+	params.set('describe', debugInfo.value.slice(0, 1500))
+	params.set(
+		'context',
+		[
+			`**Ayin Launcher version:** ${appVersion.value || 'unknown'}`,
+			`**Error type:** ${errorType.value}`,
+			'',
+			'```',
+			debugInfo.value,
+			'```',
+		]
+			.join('\n')
+			.slice(0, 3000),
+	)
+	return `${GITHUB_ISSUES_URL}/new?${params.toString()}`
+})
 const metadata = ref({})
 
 defineExpose({
@@ -40,8 +76,6 @@ defineExpose({
 		if (errorVal.message && errorVal.message.includes('Minecraft authentication error:')) {
 			title.value = 'Unable to sign in to Minecraft'
 			errorType.value = 'minecraft_auth'
-			supportLink.value =
-				'https://help.minecraft.net/hc/en-us/articles/27201635294861-Troubleshooting-Minecraft-Sign-in-Issues'
 
 			if (
 				errorVal.message.includes('existing connection was forcibly closed') ||
@@ -55,11 +89,9 @@ defineExpose({
 		} else if (errorVal.message && errorVal.message.includes('User is not logged in')) {
 			title.value = 'Sign in to Minecraft'
 			errorType.value = 'minecraft_sign_in'
-			supportLink.value = 'https://discord.gg/ayin'
 		} else if (errorVal.message && errorVal.message.includes('Move directory error:')) {
 			title.value = 'Could not change app directory'
 			errorType.value = 'directory_move'
-			supportLink.value = 'https://discord.gg/ayin'
 
 			if (errorVal.message.includes('directory is not writable')) {
 				metadata.value.readOnly = true
@@ -71,16 +103,13 @@ defineExpose({
 		} else if (errorVal.message && errorVal.message.includes('No loader version selected for')) {
 			title.value = 'No loader selected'
 			errorType.value = 'no_loader_version'
-			supportLink.value = 'https://discord.gg/ayin'
 			metadata.value.instanceId = context.instanceId
 		} else if (source === 'state_init') {
 			title.value = 'Error initializing Ayin Launcher'
 			errorType.value = 'state_init'
-			supportLink.value = 'https://discord.gg/ayin'
 		} else {
 			title.value = 'An error occurred'
 			errorType.value = 'unknown'
-			supportLink.value = 'https://discord.gg/ayin'
 			metadata.value = {}
 		}
 
@@ -179,7 +208,9 @@ async function copyToClipboard(text) {
 						<h3>Try another Microsoft account</h3>
 						<p>
 							Double check you've signed in with the right account. You may own Minecraft on a
-							different Microsoft account.
+							different Microsoft account. See
+							<a :href="MICROSOFT_SIGNIN_HELP_URL">Microsoft's troubleshooting guide</a>
+							for help finding the right account.
 						</p>
 						<div class="cta-button">
 							<button class="btn btn-primary" :disabled="loadingMinecraft" @click="loginMinecraft">
@@ -217,8 +248,8 @@ async function copyToClipboard(text) {
 					</template>
 					<template v-else>
 						<p>
-							The Ayin Launcher is unable to migrate to the new directory you selected. Please
-							contact support for help or cancel the directory change.
+							The Ayin Launcher is unable to migrate to the new directory you selected. Please open
+							an issue on GitHub for help or cancel the directory change.
 						</p>
 					</template>
 
@@ -271,16 +302,16 @@ async function copyToClipboard(text) {
 				<template v-if="hasDebugInfo">
 					<div class="w-full h-[1px] bg-surface-5 mb-3"></div>
 					<p>
-						If nothing is working and you need help, visit
-						<a :href="supportLink">our support page</a>
-						and start a chat using the widget in the bottom right and we will be more than happy to
-						assist! Make sure to provide the following debug information to the agent:
+						If nothing is working and you need help, open
+						<a :href="issueUrl">an issue on GitHub</a>
+						and we will be more than happy to assist! Make sure to include the following debug
+						information in your report:
 					</p>
 				</template>
 			</div>
 			<div class="flex items-center gap-2">
 				<ButtonStyled>
-					<a :href="supportLink" @click="errorModal.hide()"><ChatIcon /> Get support</a>
+					<a :href="issueUrl" @click="errorModal.hide()"><BugIcon /> Report issue</a>
 				</ButtonStyled>
 				<ButtonStyled v-if="closable">
 					<button @click="errorModal.hide()"><XIcon /> Close</button>

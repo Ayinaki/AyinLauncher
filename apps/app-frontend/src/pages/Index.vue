@@ -2,7 +2,7 @@
 import { DownloadIcon, PlayIcon, SpinnerIcon } from '@modrinth/assets'
 import { ButtonStyled, injectNotificationManager } from '@modrinth/ui'
 import dayjs from 'dayjs'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import curseforgePacks from '@/assets/curseforge-packs.json'
@@ -89,7 +89,10 @@ const blockedModsDialog = ref<{
 	mods: CurseForgeBlockedMod[]
 } | null>(null)
 
-const selectedModpackId = ref(localStorage.getItem('lastSelectedModpack') || '')
+// Always start with no pack selected so users must actively pick one from
+// the dropdown before they can install — never restore a previously used
+// pack as the default.
+const selectedModpackId = ref('')
 const selectedModpack = computed(() =>
 	featuredModpacks.value.find((m) => m.project_id === selectedModpackId.value),
 )
@@ -222,17 +225,7 @@ const getFeaturedModpacks = async () => {
 	)
 
 	featuredModpacks.value = [...cfModpacks, ...mrModpacks]
-
-	if (!selectedModpackId.value && featuredModpacks.value.length > 0) {
-		selectedModpackId.value = featuredModpacks.value[0].project_id
-	}
 }
-
-watch(selectedModpackId, (newValue) => {
-	if (newValue) {
-		localStorage.setItem('lastSelectedModpack', newValue)
-	}
-})
 
 const selectedModpackHasUpdate = computed(() => {
 	return selectedModpack.value ? hasUpdate.value[selectedModpack.value.project_id] : false
@@ -607,6 +600,40 @@ const handleModpackSelection = (projectId) => {
 									class="absolute z-50 w-full bottom-full mb-2 bg-raised rounded-lg border border-[--brand-gradient-border] shadow-lg max-h-[60vh] overflow-y-auto"
 								>
 									<div class="p-2">
+										<div
+											data-modpack-id=""
+											class="p-4 rounded-lg cursor-pointer hover:bg-[--color-button-bg] mb-2 last:mb-0 transition-all duration-200 ease-out hover:scale-[1.02] hover:shadow-md"
+											:class="{ 'bg-[--color-button-bg]': !selectedModpackId }"
+											@click="handleModpackSelection('')"
+										>
+											<div class="flex items-center gap-4">
+												<div
+													class="w-12 h-12 rounded bg-black/20 flex items-center justify-center shrink-0"
+												>
+													<svg
+														class="w-6 h-6 opacity-60"
+														viewBox="0 0 24 24"
+														fill="none"
+														stroke="currentColor"
+														stroke-width="2"
+														stroke-linecap="round"
+													>
+														<line x1="18" y1="6" x2="6" y2="18"></line>
+														<line x1="6" y1="6" x2="18" y2="18"></line>
+													</svg>
+												</div>
+												<div class="flex-grow overflow-hidden">
+													<h3 class="text-lg font-bold m-0 truncate transition-colors duration-200">
+														Select a modpack…
+													</h3>
+													<p
+														class="text-sm text-gray-500 m-0 truncate transition-colors duration-200"
+													>
+														Click to pick a pack from the list below
+													</p>
+												</div>
+											</div>
+										</div>
 										<TransitionGroup name="modpack-item" tag="div" appear>
 											<div
 												v-for="modpack in featuredModpacks"
@@ -645,98 +672,93 @@ const handleModpackSelection = (projectId) => {
 							</Transition>
 						</div>
 					</div>
-
 					<!-- Action buttons -->
-					<Transition
-						enter-active-class="transition-all duration-300 ease-out"
-						enter-from-class="opacity-0 transform scale-95 translate-x-10"
-						enter-to-class="opacity-100 transform scale-100 translate-x-0"
-						leave-active-class="transition-all duration-200 ease-in"
-						leave-from-class="opacity-100 transform scale-100 translate-x-0"
-						leave-to-class="opacity-0 transform scale-95 translate-x-10"
-					>
-						<div v-if="selectedModpack" class="flex-shrink-0 !w-[300px]">
-							<template
-								v-if="installed[selectedModpack.project_id] || updating[selectedModpack.project_id]"
-							>
-								<div class="tactile-button tactile-button--blue">
-									<ButtonStyled
-										size="2xlarge"
-										type="transparent"
-										class="!h-[64px] !w-[300px] !min-w-[300px]"
+					<div class="flex-shrink-0 !w-[300px]">
+						<template
+							v-if="
+								selectedModpack &&
+								(installed[selectedModpack.project_id] || updating[selectedModpack.project_id])
+							"
+						>
+							<div class="tactile-button tactile-button--blue">
+								<ButtonStyled
+									size="2xlarge"
+									type="transparent"
+									class="!h-[64px] !w-[300px] !min-w-[300px]"
+								>
+									<button
+										:disabled="
+											playing[selectedModpack.project_id] || updating[selectedModpack.project_id]
+										"
+										class="flex flex-row items-center justify-center gap-3 !h-full !w-full text-xl font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+										@click="
+											selectedModpackHasUpdate
+												? updateModpack(selectedModpack.project_id)
+												: play(selectedModpack.project_id)
+										"
 									>
-										<button
-											:disabled="
-												playing[selectedModpack.project_id] || updating[selectedModpack.project_id]
-											"
-											class="flex flex-row items-center justify-center gap-3 !h-full !w-full text-xl font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
-											@click="
-												selectedModpackHasUpdate
-													? updateModpack(selectedModpack.project_id)
-													: play(selectedModpack.project_id)
-											"
-										>
-											<div class="flex items-center justify-center w-8 h-8">
-												<template v-if="updating[selectedModpack.project_id]">
-													<span class="loader"></span>
-												</template>
-												<template v-else-if="selectedModpackHasUpdate">
-													<DownloadIcon class="w-8 h-8" />
-												</template>
-												<template v-else>
-													<PlayIcon class="w-8 h-8" />
-												</template>
-											</div>
-											<div class="text-center min-h-[1.5rem] flex items-center justify-center">
-												<template v-if="updating[selectedModpack.project_id]">
-													Updating...
-												</template>
-												<template v-else-if="selectedModpackHasUpdate"> Update </template>
-												<template v-else>
-													{{ playing[selectedModpack.project_id] ? 'Playing...' : 'Play' }}
-												</template>
-											</div>
-										</button>
-									</ButtonStyled>
-								</div>
-							</template>
-							<template v-else>
-								<div class="tactile-button min-h-[64px] flex flex-col justify-center">
-									<ButtonStyled
-										size="2xlarge"
-										type="transparent"
-										class="!h-[64px] !w-[300px] !min-w-[300px]"
-									>
-										<button
-											v-tooltip="
-												installed[selectedModpack.project_id]
+										<div class="flex items-center justify-center w-8 h-8">
+											<template v-if="updating[selectedModpack.project_id]">
+												<span class="loader"></span>
+											</template>
+											<template v-else-if="selectedModpackHasUpdate">
+												<DownloadIcon class="w-8 h-8" />
+											</template>
+											<template v-else>
+												<PlayIcon class="w-8 h-8" />
+											</template>
+										</div>
+										<div class="text-center min-h-[1.5rem] flex items-center justify-center">
+											<template v-if="updating[selectedModpack.project_id]"> Updating... </template>
+											<template v-else-if="selectedModpackHasUpdate"> Update </template>
+											<template v-else>
+												{{ playing[selectedModpack.project_id] ? 'Playing...' : 'Play' }}
+											</template>
+										</div>
+									</button>
+								</ButtonStyled>
+							</div>
+						</template>
+						<template v-else>
+							<div class="tactile-button min-h-[64px] flex flex-col justify-center">
+								<ButtonStyled
+									size="2xlarge"
+									type="transparent"
+									class="!h-[64px] !w-[300px] !min-w-[300px]"
+								>
+									<button
+										v-tooltip="
+											!selectedModpack
+												? 'Choose a modpack from the dropdown first'
+												: installed[selectedModpack.project_id]
 													? 'This project is already installed'
 													: null
-											"
-											:disabled="isInstallInProgress(selectedModpack.project_id)"
-											class="flex flex-row items-center justify-center gap-3 !h-full !w-full text-xl font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
-											@click="install(selectedModpack.project_id)"
-										>
-											<div class="flex items-center justify-center w-8 h-8">
-												<DownloadIcon
-													v-if="!isInstallInProgress(selectedModpack.project_id)"
-													class="w-8 h-8"
-												/>
-												<SpinnerIcon v-else class="animate-spin w-5 h-5 shrink-0" />
-											</div>
-											<div class="text-center min-h-[1.5rem] flex items-center justify-center">
-												{{
-													isInstallInProgress(selectedModpack.project_id)
+										"
+										:disabled="!selectedModpack || isInstallInProgress(selectedModpack.project_id)"
+										class="flex flex-row items-center justify-center gap-3 !h-full !w-full text-xl font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+										@click="selectedModpack && install(selectedModpack.project_id)"
+									>
+										<div class="flex items-center justify-center w-8 h-8">
+											<DownloadIcon
+												v-if="!selectedModpack || !isInstallInProgress(selectedModpack.project_id)"
+												class="w-8 h-8"
+											/>
+											<SpinnerIcon v-else class="animate-spin w-5 h-5 shrink-0" />
+										</div>
+										<div class="text-center min-h-[1.5rem] flex items-center justify-center">
+											{{
+												!selectedModpack
+													? 'Select a modpack'
+													: isInstallInProgress(selectedModpack.project_id)
 														? 'Installing...'
 														: 'Install'
-												}}
-											</div>
-										</button>
-									</ButtonStyled>
-								</div>
-							</template>
-						</div>
-					</Transition>
+											}}
+										</div>
+									</button>
+								</ButtonStyled>
+							</div>
+						</template>
+					</div>
 				</template>
 			</div>
 		</div>
