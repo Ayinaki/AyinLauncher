@@ -7,6 +7,7 @@ import { computed, ref } from 'vue'
 import { BugIcon } from '@/assets/icons'
 import { hide_ads_window, show_ads_window } from '@/helpers/ads.js'
 import { login as login_flow, set_default_user } from '@/helpers/auth.js'
+import { redactSensitiveData } from '@/helpers/redact'
 import { handleSevereError } from '@/store/error.js'
 
 import { findMinecraftAuthError, type MinecraftAuthError } from './minecraft-auth-errors'
@@ -22,24 +23,22 @@ getVersion()
 	.catch(() => {})
 
 // Pre-fill the GitHub bug report template with the sign-in error so users
-// don't have to copy anything by hand.
+// don't have to copy anything by hand. Auth errors can carry raw token-endpoint
+// responses, so redact credential-shaped values before putting them into the
+// URL, where they would end up in browser history, logs, or referrer metadata.
 const issueUrl = computed(() => {
+	const safeError = redactSensitiveData(rawError.value)
+
 	const params = new URLSearchParams()
 	params.set('template', 'bug-report.yml')
 	params.set('title', 'Sign in Failed')
 	if (appVersion.value) {
 		params.set('version', appVersion.value)
 	}
-	params.set('describe', rawError.value.slice(0, 1500))
+	params.set('describe', safeError.slice(0, 1500))
 	params.set(
 		'context',
-		[
-			`**Ayin Launcher version:** ${appVersion.value || 'unknown'}`,
-			'',
-			'```',
-			rawError.value,
-			'```',
-		]
+		[`**Ayin Launcher version:** ${appVersion.value || 'unknown'}`, '', '```', safeError, '```']
 			.join('\n')
 			.slice(0, 3000),
 	)

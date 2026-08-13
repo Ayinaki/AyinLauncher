@@ -18,6 +18,7 @@ import ModalWrapper from '@/components/ui/modal/ModalWrapper.vue'
 import { trackEvent } from '@/helpers/analytics'
 import { login as login_flow, set_default_user } from '@/helpers/auth.js'
 import { install_existing_instance } from '@/helpers/install'
+import { redactSensitiveData } from '@/helpers/redact'
 import { cancel_directory_change } from '@/helpers/settings.ts'
 import { handleSevereError } from '@/store/error.js'
 
@@ -43,14 +44,19 @@ getVersion()
 	})
 	.catch(() => {})
 
+// Auth and other backend errors can carry raw HTTP responses with credentials,
+// so redact credential-shaped values before they end up in the URL, where they
+// would be recorded in browser history, logs, or referrer metadata.
 const issueUrl = computed(() => {
+	const safeError = redactSensitiveData(debugInfo.value)
+
 	const params = new URLSearchParams()
 	params.set('template', 'bug-report.yml')
 	params.set('title', title.value)
 	if (appVersion.value) {
 		params.set('version', appVersion.value)
 	}
-	params.set('describe', debugInfo.value.slice(0, 1500))
+	params.set('describe', safeError.slice(0, 1500))
 	params.set(
 		'context',
 		[
@@ -58,7 +64,7 @@ const issueUrl = computed(() => {
 			`**Error type:** ${errorType.value}`,
 			'',
 			'```',
-			debugInfo.value,
+			safeError,
 			'```',
 		]
 			.join('\n')
