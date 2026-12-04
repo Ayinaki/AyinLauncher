@@ -89,6 +89,7 @@ fn main() {
                         "jre_test_jre",
                         "jre_auto_install_java",
                         "jre_get_max_memory",
+                        "jre_get_available_memory",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,
@@ -335,6 +336,8 @@ fn main() {
                         "rename_world",
                         "reset_world_icon",
                         "backup_world",
+                        "list_world_backups",
+                        "restore_world_backup",
                         "delete_world",
                         "add_server_to_instance",
                         "edit_server_in_instance",

@@ -78,14 +78,16 @@ Installing CurseForge catalog modpacks requires a **CurseForge API key** — wit
 
 The curated pack list lives in [`apps/app-frontend/src/assets/curseforge-packs.json`](apps/app-frontend/src/assets/curseforge-packs.json). The launcher fetches that file **live from this repository** at startup (with the bundled copy as a fallback), so adding a pack there is all it takes to publish it — no app release needed.
 
-## Roadmap — working toward v1.5.0
+## Roadmap
 
-Recent releases shipped the CurseForge catalog install pipeline (`v1.1.0`) and Minecraft color codes plus the live catalog fetch (`v1.2.0`). What's on the way:
+`v1.4.0` made the launcher usable with more than one account at a time, and the work since then adds linked-server auto-join, world backups, per-account log filtering, an instance overview, and a low-memory warning before a second client starts. What's next:
 
-- **Restore auto-updates (next release, `v1.3.0+`)** — the updater signing key was rotated, so the first release under the new key will need a one-time manual reinstall; updates work automatically afterwards.
-- **Expand the CurseForge catalog** — more curated modpacks, added straight to `curseforge-packs.json`.
-- **In-app CurseForge browsing/search** — pending an approved Overwolf API key.
-- **The v1.5.0 feature set** — the wishlist is being scoped and prioritized; this section will be updated as items land.
+- **Per-run game folders**: separate options, saves, and mods for each account, so two clients stop sharing the same game directory.
+- **AFK watchdog**: detect an unexpected client exit or disconnect, send a desktop notification, and optionally rejoin.
+- **Tray mode and orphaned-client recovery**: keep the launcher reachable while clients run and clean up clients that outlive it.
+- **Memory and disk cleanup**: show per-instance sizes and prune old logs and backups.
+- **Expand the CurseForge catalog**: more curated modpacks, added straight to `curseforge-packs.json`.
+- **In-app CurseForge browsing/search**: pending an approved Overwolf API key.
 
 ## Contributing
 

@@ -1,4 +1,5 @@
 **/*.rs
+Cargo.toml
 .sqlx
 
 java/build

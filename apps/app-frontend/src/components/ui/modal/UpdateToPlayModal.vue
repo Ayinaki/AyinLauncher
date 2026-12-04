@@ -296,10 +296,5 @@ const messages = defineMessages({
 	},
 })
 
-const hasUpdate = computed(() => {
-	if (!instance.value?.link) return false
-	return modpackVersionId.value != null && modpackVersionId.value !== instance.value.link.version_id
-})
-
-defineExpose({ show, hide, hasUpdate })
+defineExpose({ show, hide })
 </script>

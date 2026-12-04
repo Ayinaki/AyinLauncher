@@ -27,12 +27,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::cmp::Reverse;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 use tokio::task::JoinSet;
-use tokio_util::compat::FuturesAsyncWriteCompatExt;
+use tokio_util::compat::{
+    FuturesAsyncReadCompatExt, FuturesAsyncWriteCompatExt,
+};
 use url::Url;
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -40,6 +42,14 @@ pub struct WorldWithInstance {
     pub instance_id: String,
     #[serde(flatten)]
     pub world: World,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+pub struct WorldBackup {
+    pub filename: String,
+    pub world: String,
+    pub created_at: DateTime<Utc>,
+    pub size: u64,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -564,24 +574,135 @@ pub async fn reset_world_icon(instance: &Path, world: &str) -> Result<()> {
 }
 
 pub async fn backup_world(instance: &Path, world: &str) -> Result<u64> {
+    validate_world_name(world)?;
     let world_dir = get_world_dir(instance, world);
     let _lock = get_world_session_lock(&world_dir).await?;
     let backups_dir = instance.join("backups");
 
     io::create_dir_all(&backups_dir).await?;
+    let output_path = new_backup_path(&backups_dir, world);
+    if let Err(error) = write_world_zip(&world_dir, world, &output_path).await {
+        let _ = io::remove_file(&output_path).await;
+        return Err(error);
+    }
+    Ok(io::metadata(output_path).await?.len())
+}
 
+pub async fn list_world_backups(instance: &Path) -> Result<Vec<WorldBackup>> {
+    let backups_dir = instance.join("backups");
+    if !tokio::fs::try_exists(&backups_dir).await? {
+        return Ok(vec![]);
+    }
+
+    let mut entries = io::read_dir(&backups_dir).await?;
+    let mut backups = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let filename = entry.file_name().to_string_lossy().to_string();
+        // New and old backups both store the raw world path as the zip's
+        // top-level folder. Prefer that over the filename, which has to be
+        // sanitized and can collide with the duplicate-name suffix.
+        let world = read_backup_world(&entry.path())
+            .await
+            .ok()
+            .flatten()
+            .or_else(|| parse_backup_world(&filename));
+        let Some(world) = world else {
+            continue;
+        };
+        let metadata = entry.metadata().await?;
+        let created_at = metadata
+            .modified()
+            .ok()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|| DateTime::<Utc>::from(std::time::UNIX_EPOCH));
+        backups.push(WorldBackup {
+            filename,
+            world,
+            created_at,
+            size: metadata.len(),
+        });
+    }
+
+    backups.sort_by_key(|backup| Reverse(backup.created_at));
+    Ok(backups)
+}
+
+pub async fn restore_world_backup(
+    instance: &Path,
+    world: &str,
+    backup_filename: &str,
+) -> Result<()> {
+    validate_world_name(world)?;
+    let backups_dir = instance.join("backups");
+    let backup_path = backup_path(&backups_dir, backup_filename)?;
+    if !tokio::fs::try_exists(&backup_path).await? {
+        return Err(ErrorKind::InputError(format!(
+            "Backup not found: {backup_filename}"
+        ))
+        .into());
+    }
+
+    let world_dir = get_world_dir(instance, world);
+    if !tokio::fs::try_exists(&world_dir).await? {
+        return Err(
+            ErrorKind::InputError(format!("World not found: {world}")).into()
+        );
+    }
+
+    let backup_world = read_backup_world(&backup_path).await?;
+    if backup_world.as_deref() != Some(world) {
+        return Err(ErrorKind::InputError(format!(
+            "Backup does not belong to world: {world}"
+        ))
+        .into());
+    }
+
+    let _lock = get_world_session_lock(&world_dir).await?;
+
+    // Keep the state we are about to replace. If extraction fails, the user
+    // still has this archive to fall back to.
+    io::create_dir_all(&backups_dir).await?;
+    let preserve_path = new_backup_path(&backups_dir, world);
+    if let Err(error) = write_world_zip(&world_dir, world, &preserve_path).await
+    {
+        let _ = io::remove_file(&preserve_path).await;
+        return Err(error);
+    }
+
+    // Keep staging outside saves/ so a world refresh cannot see it as a world.
+    let temp_dir = instance.join(format!(".restore-{}", uuid::Uuid::new_v4()));
+    io::create_dir_all(&temp_dir).await?;
+
+    if let Err(error) = extract_world_backup(&backup_path, &temp_dir).await {
+        let _ = io::remove_dir_all(&temp_dir).await;
+        return Err(error);
+    }
+
+    let result = replace_world_contents(&world_dir, &temp_dir).await;
+    let _ = io::remove_dir_all(&temp_dir).await;
+    result?;
+
+    Ok(())
+}
+
+fn new_backup_path(backups_dir: &Path, world: &str) -> PathBuf {
     let name_base = {
         let now = Local::now();
         let formatted_time = now.format("%Y-%m-%d_%H-%M-%S");
         format!("{formatted_time}_{world}")
     };
-    let output_path =
-        backups_dir.join(find_available_name(&backups_dir, &name_base, ".zip"));
+    backups_dir.join(find_available_name(backups_dir, &name_base, ".zip"))
+}
 
-    let writer = tokio::fs::File::create(&output_path).await?;
+async fn write_world_zip(
+    world_dir: &Path,
+    world: &str,
+    output_path: &Path,
+) -> Result<()> {
+    let writer = tokio::fs::File::create(output_path).await?;
     let mut writer = async_zip::tokio::write::ZipFileWriter::with_tokio(writer);
 
-    let mut walker = WalkDir::new(&world_dir);
+    let mut walker = WalkDir::new(world_dir);
     while let Some(entry) = walker.next().await {
         let entry = entry.map_err(|e| io::IOError::IOPathError {
             path: e.path().unwrap().to_string_lossy().to_string(),
@@ -597,7 +718,7 @@ pub async fn backup_world(instance: &Path, world: &str) -> Result<u64> {
             "{world}/{}",
             entry
                 .path()
-                .strip_prefix(&world_dir)?
+                .strip_prefix(world_dir)?
                 .display()
                 .to_string()
                 .replace('\\', "/")
@@ -615,7 +736,218 @@ pub async fn backup_world(instance: &Path, world: &str) -> Result<u64> {
     }
 
     writer.close().await?;
-    Ok(io::metadata(output_path).await?.len())
+    Ok(())
+}
+
+async fn read_backup_world(path: &Path) -> Result<Option<String>> {
+    let reader = async_zip::tokio::read::fs::ZipFileReader::new(path).await?;
+    for entry in reader.file().entries() {
+        let Ok(filename) = entry.filename().as_str() else {
+            continue;
+        };
+        let Some(world) = filename.split('/').next() else {
+            continue;
+        };
+        if !world.is_empty() && world != "." && world != ".." {
+            return Ok(Some(world.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn validate_world_name(world: &str) -> Result<()> {
+    let path = Path::new(world);
+    let valid = !world.is_empty()
+        && world != "."
+        && world != ".."
+        && !world.contains(['/', '\\', '\0'])
+        && path.components().count() == 1
+        && matches!(path.components().next(), Some(Component::Normal(_)));
+    if valid {
+        Ok(())
+    } else {
+        Err(
+            ErrorKind::InputError(format!("Invalid world name: {world}"))
+                .into(),
+        )
+    }
+}
+
+fn parse_backup_world(filename: &str) -> Option<String> {
+    let stem = filename.strip_suffix(".zip")?;
+    let mut parts = stem.splitn(3, '_');
+    let date = parts.next()?;
+    let time = parts.next()?;
+    let world = parts.next()?;
+    if date.len() != 10 || time.len() != 8 || world.is_empty() {
+        return None;
+    }
+
+    Some(strip_copy_suffix(world).to_string())
+}
+
+fn strip_copy_suffix(world: &str) -> &str {
+    let Some(index) = world.rfind(" (") else {
+        return world;
+    };
+    if !world.ends_with(')')
+        || !world[index + 2..world.len() - 1]
+            .chars()
+            .all(|character| character.is_ascii_digit())
+    {
+        return world;
+    }
+    &world[..index]
+}
+
+fn backup_path(backups_dir: &Path, filename: &str) -> Result<PathBuf> {
+    let is_single_normal_component = Path::new(filename)
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+        && Path::new(filename).components().count() == 1;
+    if !is_single_normal_component
+        || filename.contains(['/', '\\'])
+        || filename == "."
+        || filename == ".."
+        || !filename.to_ascii_lowercase().ends_with(".zip")
+    {
+        return Err(ErrorKind::InputError(format!(
+            "Invalid backup filename: {filename}"
+        ))
+        .into());
+    }
+
+    Ok(backups_dir.join(filename))
+}
+
+fn backup_entry_relative_path(filename: &str) -> Result<Option<PathBuf>> {
+    if filename.is_empty() || filename.contains('\\') {
+        return Err(ErrorKind::InputError(format!(
+            "Invalid path in backup: {filename}"
+        ))
+        .into());
+    }
+    if filename.ends_with('/') {
+        return Ok(None);
+    }
+
+    let mut parts = filename.split('/');
+    let prefix = parts.next().unwrap_or_default();
+    if prefix.is_empty() || prefix == "." || prefix == ".." {
+        return Err(ErrorKind::InputError(format!(
+            "Invalid path in backup: {filename}"
+        ))
+        .into());
+    }
+    let relative = parts.collect::<Vec<_>>().join("/");
+    if relative.is_empty() {
+        return Ok(None);
+    }
+    if relative.contains(':') {
+        return Err(ErrorKind::InputError(format!(
+            "Invalid path in backup: {filename}"
+        ))
+        .into());
+    }
+
+    let relative_path = Path::new(&relative);
+    if relative_path.is_absolute()
+        || relative_path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(ErrorKind::InputError(format!(
+            "Invalid path in backup: {filename}"
+        ))
+        .into());
+    }
+    if relative_path.file_name().and_then(|name| name.to_str())
+        == Some("session.lock")
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(relative_path.to_path_buf()))
+}
+
+async fn extract_world_backup(backup: &Path, temp_dir: &Path) -> Result<usize> {
+    let reader = async_zip::tokio::read::fs::ZipFileReader::new(backup).await?;
+    let entry_count = reader.file().entries().len();
+    let mut extracted = 0;
+
+    for index in 0..entry_count {
+        let filename = reader.file().entries()[index]
+            .filename()
+            .as_str()?
+            .to_owned();
+        let Some(relative_path) = backup_entry_relative_path(&filename)? else {
+            continue;
+        };
+
+        let destination = temp_dir.join(relative_path);
+        if let Some(parent) = destination.parent() {
+            io::create_dir_all(parent).await?;
+        }
+        let mut destination_file =
+            tokio::fs::File::create(&destination).await?;
+        let mut entry_reader = reader.reader_with_entry(index).await?.compat();
+        tokio::io::copy(&mut entry_reader, &mut destination_file).await?;
+        destination_file.flush().await?;
+        extracted += 1;
+    }
+
+    if extracted == 0 {
+        return Err(ErrorKind::InputError(
+            "Backup contains no world files".into(),
+        )
+        .into());
+    }
+
+    Ok(extracted)
+}
+
+async fn replace_world_contents(
+    world_dir: &Path,
+    source_dir: &Path,
+) -> Result<()> {
+    let mut entries = io::read_dir(world_dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        if path.file_name().and_then(|name| name.to_str())
+            == Some("session.lock")
+        {
+            continue;
+        }
+        if entry.file_type().await?.is_dir() {
+            io::remove_dir_all(&path).await?;
+        } else {
+            io::remove_file(&path).await?;
+        }
+    }
+
+    let mut walker = WalkDir::new(source_dir);
+    while let Some(entry) = walker.next().await {
+        let entry = entry.map_err(|e| io::IOError::IOPathError {
+            path: e.path().unwrap().to_string_lossy().to_string(),
+            source: e.into_io().unwrap(),
+        })?;
+        if !entry.file_type().await?.is_file() {
+            continue;
+        }
+        let entry_path = entry.path();
+        let relative_path = entry_path.strip_prefix(source_dir)?;
+        let destination = world_dir.join(relative_path);
+        if let Some(parent) = destination.parent() {
+            io::create_dir_all(parent).await?;
+        }
+        let mut source = tokio::fs::File::open(&entry_path).await?;
+        let mut destination_file =
+            tokio::fs::File::create(&destination).await?;
+        tokio::io::copy(&mut source, &mut destination_file).await?;
+        destination_file.flush().await?;
+    }
+
+    Ok(())
 }
 
 fn find_available_name(dir: &Path, file_name: &str, extension: &str) -> String {
@@ -1025,6 +1357,165 @@ pub async fn get_server_status(
 
     get_server_status_old(address, protocol_version).await
     // get_server_status_new(address, protocol_version).await
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn parses_backup_world_names() {
+        assert_eq!(
+            parse_backup_world("2026-12-04_21-30-00_My_World.zip").as_deref(),
+            Some("My_World")
+        );
+        assert_eq!(
+            parse_backup_world("2026-12-04_21-30-00_My World (1).zip")
+                .as_deref(),
+            Some("My World")
+        );
+        assert_eq!(parse_backup_world("not-a-backup.zip"), None);
+    }
+
+    #[test]
+    fn rejects_unsafe_backup_paths() {
+        let backups = Path::new("/tmp/backups");
+        assert!(backup_path(backups, "../escape.zip").is_err());
+        assert!(backup_path(backups, "nested/backup.zip").is_err());
+        assert!(backup_path(backups, "nested\\backup.zip").is_err());
+        assert!(backup_path(backups, "backup.txt").is_err());
+
+        assert!(backup_entry_relative_path("world/../escape.dat").is_err());
+        assert!(backup_entry_relative_path("world\\escape.dat").is_err());
+        assert_eq!(
+            backup_entry_relative_path("world/level.dat")
+                .unwrap()
+                .unwrap(),
+            PathBuf::from("level.dat")
+        );
+        assert!(
+            backup_entry_relative_path("world/session.lock")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn preserves_world_identity_for_sanitized_names() {
+        let instance = std::env::temp_dir()
+            .join(format!("ayin-backup-names-{}", uuid::Uuid::new_v4()));
+        for world in ["My.World", "World (1)"] {
+            let world_dir = instance.join("saves").join(world);
+            tokio::fs::create_dir_all(&world_dir).await.unwrap();
+            tokio::fs::write(world_dir.join("level.dat"), world.as_bytes())
+                .await
+                .unwrap();
+            backup_world(&instance, world).await.unwrap();
+        }
+
+        let backups = list_world_backups(&instance).await.unwrap();
+        let dotted = backups
+            .iter()
+            .find(|backup| backup.world == "My.World")
+            .expect("dotted world backup should keep its identity");
+        let duplicate_style = backups
+            .iter()
+            .find(|backup| backup.world == "World (1)")
+            .expect("parenthesized world backup should keep its identity");
+
+        tokio::fs::write(
+            instance.join("saves").join("My.World").join("level.dat"),
+            b"changed",
+        )
+        .await
+        .unwrap();
+        restore_world_backup(&instance, "My.World", &dotted.filename)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read(
+                instance.join("saves").join("My.World").join("level.dat")
+            )
+            .await
+            .unwrap(),
+            b"My.World"
+        );
+
+        restore_world_backup(&instance, "World (1)", &duplicate_style.filename)
+            .await
+            .unwrap();
+
+        let _ = tokio::fs::remove_dir_all(&instance).await;
+    }
+
+    #[tokio::test]
+    async fn rejects_backups_for_another_world() {
+        let instance = std::env::temp_dir()
+            .join(format!("ayin-backup-mismatch-{}", uuid::Uuid::new_v4()));
+        for world in ["Source", "Target"] {
+            let world_dir = instance.join("saves").join(world);
+            tokio::fs::create_dir_all(&world_dir).await.unwrap();
+            tokio::fs::write(world_dir.join("level.dat"), world.as_bytes())
+                .await
+                .unwrap();
+        }
+
+        backup_world(&instance, "Source").await.unwrap();
+        let backups = list_world_backups(&instance).await.unwrap();
+        let result =
+            restore_world_backup(&instance, "Target", &backups[0].filename)
+                .await;
+        assert!(result.is_err());
+        assert_eq!(
+            tokio::fs::read(
+                instance.join("saves").join("Target").join("level.dat")
+            )
+            .await
+            .unwrap(),
+            b"Target"
+        );
+        assert!(
+            restore_world_backup(&instance, "../escape", &backups[0].filename)
+                .await
+                .is_err()
+        );
+
+        let _ = tokio::fs::remove_dir_all(&instance).await;
+    }
+
+    #[tokio::test]
+    async fn backs_up_and_restores_a_world() {
+        let instance = std::env::temp_dir()
+            .join(format!("ayin-backup-test-{}", uuid::Uuid::new_v4()));
+        let world_dir = instance.join("saves").join("TestWorld");
+        tokio::fs::create_dir_all(&world_dir).await.unwrap();
+        tokio::fs::write(world_dir.join("level.dat"), b"original")
+            .await
+            .unwrap();
+
+        let size = backup_world(&instance, "TestWorld").await.unwrap();
+        assert!(size > 0);
+
+        let backups = list_world_backups(&instance).await.unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].world, "TestWorld");
+
+        tokio::fs::write(world_dir.join("level.dat"), b"changed")
+            .await
+            .unwrap();
+        restore_world_backup(&instance, "TestWorld", &backups[0].filename)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read(world_dir.join("level.dat")).await.unwrap(),
+            b"original"
+        );
+
+        let after_restore = list_world_backups(&instance).await.unwrap();
+        assert!(after_restore.len() >= 2);
+
+        let _ = tokio::fs::remove_dir_all(&instance).await;
+    }
 }
 
 async fn get_server_status_old(

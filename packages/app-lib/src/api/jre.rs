@@ -356,3 +356,13 @@ pub fn default_memory_max_mb() -> u32 {
 pub async fn get_max_memory() -> crate::Result<u64> {
     Ok(system_memory_bytes() / 1024)
 }
+
+// Gets currently available system memory in KiB.
+pub async fn get_available_memory() -> crate::Result<u64> {
+    let mut system = sysinfo::System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    system.refresh_memory();
+    Ok(system.available_memory() / 1024)
+}

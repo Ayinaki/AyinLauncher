@@ -260,6 +260,39 @@
   "app.instance.loading-accounts": {
     "message": "Loading accounts..."
   },
+  "app.instance.logs.account-filter": {
+    "message": "Account"
+  },
+  "app.instance.logs.account-filter-live-only": {
+    "message": "Account filtering is available on the live log."
+  },
+  "app.instance.logs.all-accounts": {
+    "message": "All accounts"
+  },
+  "app.instance.logs.share-full-log": {
+    "message": "Share full log"
+  },
+  "app.instance.logs.share-full-log-failed": {
+    "message": "Failed to share full log"
+  },
+  "app.instance.logs.share-logs": {
+    "message": "Share Logs"
+  },
+  "app.instance.memory-warning.body": {
+    "message": "Only about {available} MB of system memory is free. This client may need around {needed} MB, and {clients, plural, one {one client} other {# clients}} would be running. The game may stutter or crash."
+  },
+  "app.instance.memory-warning.cancel": {
+    "message": "Cancel"
+  },
+  "app.instance.memory-warning.hint": {
+    "message": "Close other apps or lower the instance memory in Java and memory settings, then try again."
+  },
+  "app.instance.memory-warning.launch-anyway": {
+    "message": "Launch anyway"
+  },
+  "app.instance.memory-warning.title": {
+    "message": "Low memory warning"
+  },
   "app.instance.modpack-already-installed.body": {
     "message": "This modpack is already installed in the <bold>{instanceName}</bold> instance. Are you sure you want to duplicate it?"
   },
@@ -305,8 +338,104 @@
   "app.instance.no-other-accounts": {
     "message": "No other accounts are available. Add one from the account card."
   },
+  "app.instance.play-as-account": {
+    "message": "Play as..."
+  },
+  "app.instance.play-as-account-note": {
+    "message": "Choose the account for the first client. You can launch another account after it starts."
+  },
+  "app.instance.server-version-mismatch.cancel": {
+    "message": "Cancel"
+  },
+  "app.instance.server-version-mismatch.cannot-check-running": {
+    "message": "Could not check whether the game is running. Close it before updating this instance."
+  },
+  "app.instance.server-version-mismatch.checking-game": {
+    "message": "Checking whether the game is running..."
+  },
+  "app.instance.server-version-mismatch.close-game-to-update": {
+    "message": "Close the running game before updating this instance."
+  },
+  "app.instance.server-version-mismatch.launch-anyway": {
+    "message": "Launch anyway"
+  },
+  "app.instance.server-version-mismatch.launch-anyway-countdown": {
+    "message": "Launch anyway ({seconds}s)"
+  },
+  "app.instance.server-version-mismatch.modpack-body": {
+    "message": "This instance is on a different modpack version than the linked server advertises. Launching the installed version may fail to join."
+  },
+  "app.instance.server-version-mismatch.title": {
+    "message": "Version mismatch"
+  },
+  "app.instance.server-version-mismatch.update": {
+    "message": "Update instance"
+  },
+  "app.instance.server-version-mismatch.update-blocked": {
+    "message": "The instance is still running"
+  },
+  "app.instance.server-version-mismatch.update-complete": {
+    "message": "Instance updated"
+  },
+  "app.instance.server-version-mismatch.update-complete-description": {
+    "message": "The instance now matches the server version. Press Play again to join."
+  },
+  "app.instance.server-version-mismatch.vanilla-body": {
+    "message": "This instance is on Minecraft {installed}, but the linked server advertises {server}. Launching the installed version may fail to join."
+  },
+  "app.instance.tabs.overview": {
+    "message": "Overview"
+  },
+  "app.instance.update-required": {
+    "message": "Update required"
+  },
+  "app.instance.update-required.description": {
+    "message": "Open the instance page to update before launching."
+  },
   "app.instance.worlds.add-server": {
     "message": "Add server"
+  },
+  "app.instance.worlds.backup-created": {
+    "message": "World backup created"
+  },
+  "app.instance.worlds.backups.backup-now": {
+    "message": "Back up now"
+  },
+  "app.instance.worlds.backups.cancel": {
+    "message": "Cancel"
+  },
+  "app.instance.worlds.backups.close": {
+    "message": "Close"
+  },
+  "app.instance.worlds.backups.confirm-body": {
+    "message": "The current world is saved as a new backup before this copy is restored. The game must be closed first."
+  },
+  "app.instance.worlds.backups.confirm-title": {
+    "message": "Restore {name}?"
+  },
+  "app.instance.worlds.backups.created": {
+    "message": "World backup created"
+  },
+  "app.instance.worlds.backups.description": {
+    "message": "Create a backup before a risky change, or restore an earlier copy."
+  },
+  "app.instance.worlds.backups.empty": {
+    "message": "No backups for this world yet."
+  },
+  "app.instance.worlds.backups.loading": {
+    "message": "Loading backups..."
+  },
+  "app.instance.worlds.backups.restore": {
+    "message": "Restore"
+  },
+  "app.instance.worlds.backups.restored": {
+    "message": "World backup restored"
+  },
+  "app.instance.worlds.backups.title": {
+    "message": "World backups"
+  },
+  "app.instance.worlds.backups.world-locked": {
+    "message": "This world is open in Minecraft. Close the game before backing up or restoring it."
   },
   "app.instance.worlds.delete-world-modal.delete-button": {
     "message": "Delete world"
@@ -656,6 +785,84 @@
   "instance.files.save-as": {
     "message": "Save as..."
   },
+  "instance.overview.content-link": {
+    "message": "Content"
+  },
+  "instance.overview.details-title": {
+    "message": "Instance details"
+  },
+  "instance.overview.game-version-label": {
+    "message": "Game version"
+  },
+  "instance.overview.install-status-label": {
+    "message": "Install status"
+  },
+  "instance.overview.last-played-label": {
+    "message": "Last played"
+  },
+  "instance.overview.loader-label": {
+    "message": "Loader"
+  },
+  "instance.overview.logs-link": {
+    "message": "Logs"
+  },
+  "instance.overview.mod-count": {
+    "message": "{count, plural, one {# mod} other {# mods}}"
+  },
+  "instance.overview.mod-count-unavailable": {
+    "message": "Unavailable"
+  },
+  "instance.overview.mods-label": {
+    "message": "Mods"
+  },
+  "instance.overview.never-played": {
+    "message": "Never"
+  },
+  "instance.overview.no-playtime": {
+    "message": "None yet"
+  },
+  "instance.overview.not-running": {
+    "message": "Not running"
+  },
+  "instance.overview.playtime-hours": {
+    "message": "{hours} h {minutes} m"
+  },
+  "instance.overview.playtime-label": {
+    "message": "Playtime"
+  },
+  "instance.overview.playtime-minutes": {
+    "message": "{minutes} m"
+  },
+  "instance.overview.running-label": {
+    "message": "Running accounts"
+  },
+  "instance.overview.shortcuts-description": {
+    "message": "Jump to the parts of this instance you use most."
+  },
+  "instance.overview.shortcuts-title": {
+    "message": "Go to"
+  },
+  "instance.overview.status-installing": {
+    "message": "Installing"
+  },
+  "instance.overview.status-needs-repair": {
+    "message": "Needs repair"
+  },
+  "instance.overview.status-not-installed": {
+    "message": "Not installed"
+  },
+  "instance.overview.status-ready": {
+    "message": "Ready to play"
+  },
+  "instance.overview.status-unknown": {
+    "message": "Status unknown"
+  },
+  "instance.overview.unknown-account": {
+    "message": "Unknown account"
+  },
+  "instance.overview.worlds-link": {
+    "message": "Worlds"
+  },
   "instance.server-modal.address": {
     "message": "Address"
   },
@@ -862,6 +1069,12 @@
   },
   "instance.worlds.a_minecraft_server": {
     "message": "A Minecraft Server"
+  },
+  "instance.worlds.backup": {
+    "message": "Back up world"
+  },
+  "instance.worlds.backups": {
+    "message": "Backups..."
   },
   "instance.worlds.cant_connect": {
     "message": "Can't connect to server"

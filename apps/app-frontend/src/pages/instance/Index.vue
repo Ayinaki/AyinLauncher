@@ -134,57 +134,81 @@
 								:instance-id="instance.id"
 								:running-account-ids="runningAccountIds"
 								:launch-account="startInstanceWithAccount"
+								:memory-mb="instance.memory?.maximum"
 								:disabled="stopping || accountLaunching"
 								@launched="updatePlayState"
 							/>
 						</div>
-						<ButtonStyled
-							v-else-if="playing === false && loading === false && !isServerInstance"
-							color="brand"
-							size="large"
-						>
-							<button @click="startInstance('InstancePage')">
-								<PlayIcon />
-								Play
-							</button>
-						</ButtonStyled>
 						<div
-							v-else-if="playing === false && loading === false && isServerInstance"
-							class="joined-buttons"
+							v-else-if="playing === false && loading === false && !isServerInstance"
+							class="flex items-center gap-2"
 						>
 							<ButtonStyled color="brand" size="large">
-								<button @click="handlePlayServer()">
+								<button @click="startInstance('InstancePage')">
 									<PlayIcon />
 									Play
 								</button>
 							</ButtonStyled>
-							<ButtonStyled color="brand" size="large">
-								<OverflowMenu
-									:options="[
-										{
-											id: 'join_server',
-											action: () => handlePlayServer(),
-										},
-										{
-											id: 'launch_instance',
-											action: () => startInstance('InstancePage'),
-										},
-									]"
-								>
-									<div class="w-0 text-xl relative top-0.5 right-2.5">
-										<DropdownIcon />
-									</div>
+							<LaunchAccountMenu
+								compact
+								first-launch
+								:instance-id="instance.id"
+								:running-account-ids="[]"
+								:launch-account="startInstanceWithAccount"
+								:memory-mb="instance.memory?.maximum"
+								:disabled="stopping || accountLaunching"
+								@launched="updatePlayState"
+							/>
+						</div>
+						<div
+							v-else-if="playing === false && loading === false && isServerInstance"
+							class="flex items-center gap-2"
+						>
+							<div class="joined-buttons">
+								<ButtonStyled color="brand" size="large">
+									<button @click="handlePlayServer()">
+										<PlayIcon />
+										Play
+									</button>
+								</ButtonStyled>
+								<ButtonStyled color="brand" size="large">
+									<OverflowMenu
+										:options="[
+											{
+												id: 'join_server',
+												action: () => handlePlayServer(),
+											},
+											{
+												id: 'launch_instance',
+												action: () => startInstance('InstancePage'),
+											},
+										]"
+									>
+										<div class="w-0 text-xl relative top-0.5 right-2.5">
+											<DropdownIcon />
+										</div>
 
-									<template #join_server>
-										<PlayIcon />
-										Join server
-									</template>
-									<template #launch_instance>
-										<PlayIcon />
-										Launch instance
-									</template>
-								</OverflowMenu>
-							</ButtonStyled>
+										<template #join_server>
+											<PlayIcon />
+											Join server
+										</template>
+										<template #launch_instance>
+											<PlayIcon />
+											Launch instance
+										</template>
+									</OverflowMenu>
+								</ButtonStyled>
+							</div>
+							<LaunchAccountMenu
+								compact
+								first-launch
+								:instance-id="instance.id"
+								:running-account-ids="[]"
+								:launch-account="startInstanceWithAccount"
+								:memory-mb="instance.memory?.maximum"
+								:disabled="stopping || accountLaunching"
+								@launched="updatePlayState"
+							/>
 						</div>
 						<ButtonStyled
 							v-else-if="loading === true && playing === false"
@@ -301,6 +325,7 @@ import {
 	Avatar,
 	ButtonStyled,
 	ContentPageHeader,
+	defineMessages,
 	injectNotificationManager,
 	NavTabs,
 	OverflowMenu,
@@ -309,6 +334,7 @@ import {
 	ServerRecentPlays,
 	ServerRegion,
 	useLoadingBarToken,
+	useVIntl,
 } from '@modrinth/ui'
 import { useQueryClient } from '@tanstack/vue-query'
 import { convertFileSrc } from '@tauri-apps/api/core'
@@ -332,13 +358,15 @@ import { trackEvent } from '@/helpers/analytics'
 import { get_project_v3 } from '@/helpers/cache.js'
 import { instance_listener, process_listener } from '@/helpers/events'
 import { install_existing_instance, install_pack_to_existing_instance } from '@/helpers/install'
-import { get, get_full_path, kill, run } from '@/helpers/instance'
+import { get, get_full_path, get_linked_modpack_info, kill, run } from '@/helpers/instance'
 import { stripMinecraftCodes } from '@/helpers/minecraft-colors'
 import { get_by_instance_id } from '@/helpers/process'
+import { getLinkedServerTarget, getServerVersionMismatch } from '@/helpers/server-version'
 import type { GameInstance } from '@/helpers/types'
 import { createInstanceShortcut, showInstanceInFolder } from '@/helpers/utils.js'
 import { refreshWorlds, type ServerStatus } from '@/helpers/worlds'
 import { injectServerInstall } from '@/providers/server-install'
+import { injectServerVersionPrompt } from '@/providers/server-version-prompt'
 import { handleSevereError } from '@/store/error.js'
 import { useBreadcrumbs, useTheming } from '@/store/state'
 
@@ -346,7 +374,15 @@ dayjs.extend(duration)
 dayjs.extend(relativeTime)
 
 const { addNotification, handleError } = injectNotificationManager()
+const { formatMessage } = useVIntl()
+const messages = defineMessages({
+	overviewTab: {
+		id: 'app.instance.tabs.overview',
+		defaultMessage: 'Overview',
+	},
+})
 const { playServerProject } = injectServerInstall()
+const { confirm: confirmServerVersion } = injectServerVersionPrompt()
 const queryClient = useQueryClient()
 const route = useRoute()
 
@@ -537,6 +573,11 @@ const isFixedRender = computed(() => renderMode.value === 'fixed')
 
 const tabs = computed(() => [
 	{
+		label: formatMessage(messages.overviewTab),
+		href: `${basePath.value}/overview`,
+		icon: EyeIcon,
+	},
+	{
 		label: 'Content',
 		href: `${basePath.value}`,
 		icon: BoxesIcon,
@@ -573,17 +614,25 @@ if (instance.value) {
 
 const options = ref<InstanceType<typeof ContextMenu> | null>(null)
 
-const launchInstance = async (accountId: string | null, context: string): Promise<boolean> => {
+const launchInstance = async (
+	accountId: string | null,
+	context: string,
+	serverAddress: string | null = null,
+): Promise<boolean> => {
 	const current = instance.value
 	if (!current) return false
-	if (updateToPlayModal.value?.hasUpdate) {
-		updateToPlayModal.value.show(current)
-		return false
+
+	if (current.link?.type === 'modrinth_modpack') {
+		const modpack = await get_linked_modpack_info(current.id).catch(() => null)
+		if (modpack?.has_update && modpack.update_version_id) {
+			updateToPlayModal.value?.show(current, modpack.update_version_id)
+			return false
+		}
 	}
 
 	loading.value = true
 	try {
-		await run(current.id, null, accountId)
+		await run(current.id, serverAddress, accountId)
 		await updatePlayState()
 		return true
 	} catch (err) {
@@ -604,7 +653,18 @@ const startInstance = (context: string) => launchInstance(null, context)
 const startInstanceWithAccount = async (accountId: string) => {
 	accountLaunching.value = true
 	try {
-		return await launchInstance(accountId, 'InstancePageMenu')
+		const current = instance.value
+		if (!current) return false
+
+		const target = await getLinkedServerTarget(current)
+		if (target) {
+			const mismatch = getServerVersionMismatch(current, target)
+			if (mismatch && !(await confirmServerVersion({ instance: current, target, mismatch }))) {
+				return false
+			}
+		}
+
+		return await launchInstance(accountId, 'InstancePageMenu', target?.address ?? null)
 	} finally {
 		accountLaunching.value = false
 	}

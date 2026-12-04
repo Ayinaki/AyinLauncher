@@ -141,15 +141,15 @@ export default new createRouter({
 			component: Instance.Index,
 			props: true,
 			children: [
-				// {
-				//   path: '',
-				//   name: 'Overview',
-				//   component: Instance.Overview,
-				//   meta: {
-				//     useRootContext: true,
-				//     breadcrumb: [{ name: '?Instance' }],
-				//   },
-				// },
+				{
+					path: 'overview',
+					name: 'InstanceOverview',
+					component: Instance.Overview,
+					meta: {
+						useRootContext: true,
+						breadcrumb: [{ name: '?Instance', link: '/instance/{id}/' }, { name: 'Overview' }],
+					},
+				},
 				{
 					path: 'worlds',
 					name: 'InstanceWorlds',

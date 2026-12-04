@@ -9,7 +9,14 @@ import {
 	StopCircleIcon,
 	TimerIcon,
 } from '@modrinth/assets'
-import { Avatar, ButtonStyled, injectNotificationManager, useRelativeTime } from '@modrinth/ui'
+import {
+	Avatar,
+	ButtonStyled,
+	defineMessages,
+	injectNotificationManager,
+	useRelativeTime,
+	useVIntl,
+} from '@modrinth/ui'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import dayjs from 'dayjs'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -20,14 +27,29 @@ import MinecraftText from '@/components/ui/MinecraftText.vue'
 import { trackEvent } from '@/helpers/analytics'
 import { process_listener } from '@/helpers/events'
 import { install_existing_instance, install_pack_to_existing_instance } from '@/helpers/install'
-import { kill, run } from '@/helpers/instance'
+import { get_linked_modpack_info, kill, run } from '@/helpers/instance'
 import { stripMinecraftCodes } from '@/helpers/minecraft-colors'
 import { get_by_instance_id } from '@/helpers/process'
+import { getLinkedServerTarget, getServerVersionMismatch } from '@/helpers/server-version'
 import { showInstanceInFolder } from '@/helpers/utils.js'
+import { injectServerVersionPrompt } from '@/providers/server-version-prompt'
 import { handleSevereError } from '@/store/error.js'
 
-const { handleError } = injectNotificationManager()
+const { addNotification, handleError } = injectNotificationManager()
+const { confirm: confirmServerVersion } = injectServerVersionPrompt()
+const { formatMessage } = useVIntl()
 const formatRelativeTime = useRelativeTime()
+
+const messages = defineMessages({
+	updateRequired: {
+		id: 'app.instance.update-required',
+		defaultMessage: 'Update required',
+	},
+	updateRequiredText: {
+		id: 'app.instance.update-required.description',
+		defaultMessage: 'Open the instance page to update before launching.',
+	},
+})
 
 const props = defineProps({
 	instance: {
@@ -79,10 +101,43 @@ const checkProcess = async () => {
 	playing.value = runningProcesses.value.length > 0
 }
 
+async function prepareLaunch(): Promise<{ serverAddress: string | null } | null> {
+	if (props.instance.link?.type === 'modrinth_modpack') {
+		const modpack = await get_linked_modpack_info(props.instance.id).catch(() => null)
+		if (modpack?.has_update) {
+			addNotification({
+				type: 'warning',
+				title: formatMessage(messages.updateRequired),
+				text: formatMessage(messages.updateRequiredText),
+			})
+			await seeInstance()
+			return null
+		}
+	}
+
+	const target = await getLinkedServerTarget(props.instance)
+	if (target) {
+		const mismatch = getServerVersionMismatch(props.instance, target)
+		if (mismatch) {
+			const proceed = await confirmServerVersion({
+				instance: props.instance,
+				target,
+				mismatch,
+			})
+			if (!proceed) return null
+		}
+	}
+
+	return { serverAddress: target?.address ?? null }
+}
+
 const launchAccount = async (accountId: string) => {
 	accountLaunching.value = true
 	try {
-		await run(props.instance.id, null, accountId)
+		const prepared = await prepareLaunch()
+		if (!prepared) return false
+
+		await run(props.instance.id, prepared.serverAddress, accountId)
 		await checkProcess()
 		return true
 	} catch (err) {
@@ -95,17 +150,28 @@ const launchAccount = async (accountId: string) => {
 
 const play = async (e, context) => {
 	e?.stopPropagation()
+	let prepared: { serverAddress: string | null } | null
+	try {
+		prepared = await prepareLaunch()
+	} catch (err) {
+		handleSevereError(err, { instanceId: props.instance.id })
+		return
+	}
+	if (!prepared) return
+
 	loading.value = true
-	await run(props.instance.id)
-		.catch((err) => handleSevereError(err, { instanceId: props.instance.id }))
-		.finally(() => {
-			trackEvent('InstanceStart', {
-				loader: props.instance.loader,
-				game_version: props.instance.game_version,
-				source: context,
-			})
+	try {
+		await run(props.instance.id, prepared.serverAddress)
+	} catch (err) {
+		handleSevereError(err, { instanceId: props.instance.id })
+	} finally {
+		trackEvent('InstanceStart', {
+			loader: props.instance.loader,
+			game_version: props.instance.game_version,
+			source: context,
 		})
-	loading.value = false
+		loading.value = false
+	}
 	await checkProcess()
 }
 
@@ -338,6 +404,7 @@ const getIconUrl = (path: string | null | undefined): string | undefined => {
 					:instance-id="instance.id"
 					:running-account-ids="runningAccountIds"
 					:launch-account="launchAccount"
+					:memory-mb="instance.memory?.maximum"
 					:disabled="stopping || accountLaunching"
 					@launched="checkProcess"
 				/>
@@ -355,15 +422,26 @@ const getIconUrl = (path: string | null | undefined): string | undefined => {
 				<DownloadIcon />
 				<span>Repair</span>
 			</button>
-			<button
-				v-else
-				v-tooltip="'Play'"
-				class="primary-action"
-				@click.stop="(e) => play(e, 'InstanceCard')"
-			>
-				<PlayIcon class="translate-x-[1px]" />
-				<span>Play</span>
-			</button>
+			<div v-else class="flex items-center gap-2">
+				<button
+					v-tooltip="'Play'"
+					class="primary-action min-w-0 flex-1"
+					@click.stop="(e) => play(e, 'InstanceCard')"
+				>
+					<PlayIcon class="translate-x-[1px]" />
+					<span>Play</span>
+				</button>
+				<LaunchAccountMenu
+					compact
+					first-launch
+					:instance-id="instance.id"
+					:running-account-ids="[]"
+					:launch-account="launchAccount"
+					:memory-mb="instance.memory?.maximum"
+					:disabled="stopping || accountLaunching"
+					@launched="checkProcess"
+				/>
+			</div>
 		</div>
 	</div>
 </template>

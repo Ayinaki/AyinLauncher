@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
 	ClipboardCopyIcon,
+	DatabaseBackupIcon,
 	EditIcon,
 	ExternalIcon,
 	EyeIcon,
@@ -67,7 +68,18 @@ const router = useRouter()
 const { addNotification } = injectNotificationManager()
 
 const emit = defineEmits<{
-	(e: 'play' | 'play-instance' | 'update' | 'stop' | 'refresh' | 'edit' | 'delete'): void
+	(
+		e:
+			| 'play'
+			| 'play-instance'
+			| 'update'
+			| 'stop'
+			| 'refresh'
+			| 'edit'
+			| 'delete'
+			| 'backup'
+			| 'backups',
+	): void
 	(e: 'open-folder', world: SingleplayerWorld): void
 }>()
 
@@ -230,6 +242,14 @@ const messages = defineMessages({
 	worldInUse: {
 		id: 'instance.worlds.world_in_use',
 		defaultMessage: 'World is in use',
+	},
+	backup: {
+		id: 'instance.worlds.backup',
+		defaultMessage: 'Back up world',
+	},
+	backups: {
+		id: 'instance.worlds.backups',
+		defaultMessage: 'Backups...',
 	},
 	dontShowOnHome: {
 		id: 'instance.worlds.dont_show_on_home',
@@ -510,6 +530,18 @@ const messages = defineMessages({
 								action: () => (world.type === 'singleplayer' ? emit('open-folder', world) : {}),
 							},
 							{
+								id: 'backup',
+								shown: world.type === 'singleplayer' && !instanceId,
+								disabled: locked,
+								tooltip: locked ? formatMessage(messages.worldInUse) : undefined,
+								action: () => emit('backup'),
+							},
+							{
+								id: 'backups',
+								shown: world.type === 'singleplayer' && !instanceId,
+								action: () => emit('backups'),
+							},
+							{
 								divider: true,
 								shown: !!instanceId,
 							},
@@ -567,6 +599,14 @@ const messages = defineMessages({
 						<template #open-folder>
 							<FolderOpenIcon aria-hidden="true" />
 							{{ formatMessage(commonMessages.openFolderButton) }}
+						</template>
+						<template #backup>
+							<DatabaseBackupIcon aria-hidden="true" />
+							{{ formatMessage(messages.backup) }}
+						</template>
+						<template #backups>
+							<UpdatedIcon aria-hidden="true" />
+							{{ formatMessage(messages.backups) }}
 						</template>
 						<template #copy-address>
 							<ClipboardCopyIcon aria-hidden="true" />

@@ -18,6 +18,12 @@
 		:world="worldToRemove"
 		@confirm="proceedRemoveWorld"
 	/>
+	<WorldBackupsModal
+		ref="backupsModal"
+		:instance="instance"
+		:world="backupWorldTarget"
+		@changed="refreshAllWorlds"
+	/>
 	<ReadyTransition :pending="worldsReadyPending">
 		<div v-if="dedupedWorlds.length > 0" class="flex flex-col gap-4">
 			<div class="flex flex-wrap items-center gap-2">
@@ -100,6 +106,8 @@
 									: editServerModal?.show(world)
 					"
 					@delete="() => !isManagedServerWorld(world) && promptToRemoveWorld(world)"
+					@backup="backupWorld(world)"
+					@backups="openWorldBackups(world)"
 					@open-folder="(world: SingleplayerWorld) => showWorldInFolder(instance.id, world.path)"
 				/>
 			</div>
@@ -146,6 +154,7 @@ import AddServerModal from '@/components/ui/world/modal/AddServerModal.vue'
 import ConfirmRemoveWorldModal from '@/components/ui/world/modal/ConfirmRemoveWorldModal.vue'
 import EditServerModal from '@/components/ui/world/modal/EditServerModal.vue'
 import EditWorldModal from '@/components/ui/world/modal/EditSingleplayerWorldModal.vue'
+import WorldBackupsModal from '@/components/ui/world/modal/WorldBackupsModal.vue'
 import WorldItem from '@/components/ui/world/WorldItem.vue'
 import { trackEvent } from '@/helpers/analytics'
 import { get_project, get_project_v3 } from '@/helpers/cache.js'
@@ -155,6 +164,7 @@ import { get_game_versions } from '@/helpers/tags'
 import type { GameInstance } from '@/helpers/types'
 import { ensureManagedServerWorldExists, getServerAddress } from '@/helpers/worlds'
 import {
+	backup_world,
 	delete_world,
 	get_instance_protocol_version,
 	getServerDomainKey,
@@ -216,10 +226,14 @@ const messages = defineMessages({
 		id: 'app.instance.worlds.filter-offline',
 		defaultMessage: 'Offline',
 	},
+	backupCreated: {
+		id: 'app.instance.worlds.backup-created',
+		defaultMessage: 'World backup created',
+	},
 })
 
 const { formatMessage } = useVIntl()
-const { handleError } = injectNotificationManager()
+const { addNotification, handleError } = injectNotificationManager()
 const { playServerProject } = injectServerInstall()
 const route = useRoute()
 
@@ -227,8 +241,10 @@ const addServerModal = ref<InstanceType<typeof AddServerModal>>()
 const editServerModal = ref<InstanceType<typeof EditServerModal>>()
 const editWorldModal = ref<InstanceType<typeof EditWorldModal>>()
 const removeWorldModal = ref<InstanceType<typeof ConfirmRemoveWorldModal>>()
+const backupsModal = ref<InstanceType<typeof WorldBackupsModal>>()
 
 const worldToRemove = ref<World | null>(null)
+const backupWorldTarget = ref<SingleplayerWorld | null>(null)
 
 const emit = defineEmits<{
 	(event: 'play', world: World): void
@@ -490,6 +506,25 @@ async function editWorld(path: string, name: string, removeIcon: boolean) {
 async function deleteWorld(world: SingleplayerWorld) {
 	await delete_world(instance.value.id, world.path).catch(handleError)
 	worlds.value = worlds.value.filter((w) => w.type !== 'singleplayer' || w.path !== world.path)
+}
+
+async function backupWorld(world: World) {
+	if (world.type !== 'singleplayer') return
+	try {
+		await backup_world(instance.value.id, world.path)
+		addNotification({
+			type: 'success',
+			title: formatMessage(messages.backupCreated),
+		})
+	} catch (error) {
+		handleError(error)
+	}
+}
+
+function openWorldBackups(world: World) {
+	if (world.type !== 'singleplayer') return
+	backupWorldTarget.value = world
+	backupsModal.value?.show()
 }
 
 function handleJoinError(err: Error) {

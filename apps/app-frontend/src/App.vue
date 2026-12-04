@@ -69,7 +69,7 @@ import AuthGrantFlowWaitModal from '@/components/ui/modal/AuthGrantFlowWaitModal
 import InstallToPlayModal from '@/components/ui/modal/InstallToPlayModal.vue'
 import MandatoryAppUpdateModal from '@/components/ui/modal/MandatoryAppUpdateModal.vue'
 import ModpackAlreadyInstalledModal from '@/components/ui/modal/ModpackAlreadyInstalledModal.vue'
-import UpdateToPlayModal from '@/components/ui/modal/UpdateToPlayModal.vue'
+import ServerVersionMismatchModal from '@/components/ui/modal/ServerVersionMismatchModal.vue'
 import NavButton from '@/components/ui/NavButton.vue'
 import QuickInstanceSwitcher from '@/components/ui/QuickInstanceSwitcher.vue'
 import SidebarSkinPreview from '@/components/ui/skin/SidebarSkinPreview.vue'
@@ -120,6 +120,7 @@ import {
 	subscribeToDownloadProgress,
 } from '@/providers/download-progress.ts'
 import { createServerInstall, provideServerInstall } from '@/providers/server-install'
+import { provideServerVersionPrompt } from '@/providers/server-version-prompt'
 import { setupProviders } from '@/providers/setup'
 import { setupAuthProvider } from '@/providers/setup/auth'
 import { setupLoadingStateProvider } from '@/providers/setup/loading-state'
@@ -557,11 +558,21 @@ const {
 	handleIncompatibilityWarningCancel: handleContentInstallIncompatibilityWarningCancel,
 } = contentInstall
 
-const serverInstall = createServerInstall({ router, handleError, popupNotificationManager })
+const serverVersionPromptModal = ref()
+const serverVersionPrompt = {
+	confirm: (request) => serverVersionPromptModal.value?.confirm(request) ?? Promise.resolve(false),
+}
+provideServerVersionPrompt(serverVersionPrompt)
+
+const serverInstall = createServerInstall({
+	router,
+	handleError,
+	popupNotificationManager,
+	confirmServerVersion: serverVersionPrompt.confirm,
+})
 provideServerInstall(serverInstall)
 const {
 	setInstallToPlayModal: setServerInstallToPlayModal,
-	setUpdateToPlayModal: setServerUpdateToPlayModal,
 	setAddServerToInstanceModal: setServerAddServerToInstanceModal,
 	playServerProject,
 } = serverInstall
@@ -572,7 +583,6 @@ const contentInstallModpackAlreadyInstalledModal = ref()
 const addServerToInstanceModal = ref()
 const incompatibilityWarningModal = ref()
 const installToPlayModal = ref()
-const updateToPlayModal = ref()
 const mandatoryAppUpdateModal = ref()
 
 const modrinthLoginFlowWaitModal = ref()
@@ -660,7 +670,6 @@ onMounted(() => {
 	setModpackAlreadyInstalledModal(modpackAlreadyInstalledModal.value)
 	setServerAddServerToInstanceModal(addServerToInstanceModal.value)
 	setServerInstallToPlayModal(installToPlayModal.value)
-	setServerUpdateToPlayModal(updateToPlayModal.value)
 })
 
 const accounts = ref(null)
@@ -1555,7 +1564,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
 		@go-to-instance="handleContentInstallModpackDuplicateGoToInstance"
 	/>
 	<InstallToPlayModal ref="installToPlayModal" />
-	<UpdateToPlayModal ref="updateToPlayModal" />
+	<ServerVersionMismatchModal ref="serverVersionPromptModal" />
 	<MandatoryAppUpdateModal ref="mandatoryAppUpdateModal" />
 </template>
 

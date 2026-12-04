@@ -133,6 +133,25 @@ export async function backup_world(instance: string, world: string): Promise<num
 	return await invoke('plugin:worlds|backup_world', { instance, world })
 }
 
+export type WorldBackup = {
+	filename: string
+	world: string
+	created_at: string
+	size: number
+}
+
+export async function list_world_backups(instance: string): Promise<WorldBackup[]> {
+	return await invoke('plugin:worlds|list_world_backups', { instance })
+}
+
+export async function restore_world_backup(
+	instance: string,
+	world: string,
+	backup: string,
+): Promise<void> {
+	return await invoke('plugin:worlds|restore_world_backup', { instance, world, backup })
+}
+
 export async function delete_world(instance: string, world: string): Promise<void> {
 	return await invoke('plugin:worlds|delete_world', { instance, world })
 }

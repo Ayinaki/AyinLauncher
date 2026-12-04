@@ -8,7 +8,7 @@ use theseus::server_address::ServerAddress;
 use theseus::worlds;
 use theseus::worlds::{
     DisplayStatus, ProtocolVersion, ServerPackStatus, ServerStatus, World,
-    WorldType, WorldWithInstance,
+    WorldBackup, WorldType, WorldWithInstance,
 };
 
 pub fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -21,6 +21,8 @@ pub fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
             rename_world,
             reset_world_icon,
             backup_world,
+            list_world_backups,
+            restore_world_backup,
             delete_world,
             add_server_to_instance,
             edit_server_in_instance,
@@ -136,6 +138,23 @@ pub async fn reset_world_icon(instance: &str, world: &str) -> Result<()> {
 pub async fn backup_world(instance: &str, world: &str) -> Result<u64> {
     let instance = get_full_path(instance).await?;
     Ok(worlds::backup_world(&instance, world).await?)
+}
+
+#[tauri::command]
+pub async fn list_world_backups(instance: &str) -> Result<Vec<WorldBackup>> {
+    let instance = get_full_path(instance).await?;
+    Ok(worlds::list_world_backups(&instance).await?)
+}
+
+#[tauri::command]
+pub async fn restore_world_backup(
+    instance: &str,
+    world: &str,
+    backup: &str,
+) -> Result<()> {
+    let instance = get_full_path(instance).await?;
+    worlds::restore_world_backup(&instance, world, backup).await?;
+    Ok(())
 }
 
 #[tauri::command]

@@ -9,14 +9,15 @@ import { get_project, get_project_v3, get_version } from '@/helpers/cache.js'
 import {
 	install_create_instance,
 	install_create_modpack_instance,
-	install_existing_instance,
 	installJobInstanceId,
 	wait_for_install_job,
 } from '@/helpers/install'
-import { edit, get, list } from '@/helpers/instance'
+import { get, list } from '@/helpers/instance'
+import { getServerVersionMismatch, type LinkedServerTarget } from '@/helpers/server-version'
 import type { GameInstance } from '@/helpers/types'
 import { ensureManagedServerWorldExists, getServerAddress } from '@/helpers/worlds'
 import { start_join_server } from '@/helpers/worlds.ts'
+import type { ServerVersionPromptRequest } from '@/providers/server-version-prompt'
 import { handleSevereError } from '@/store/error.js'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,11 +40,6 @@ export interface ServerInstallContext {
 				modpackVersionId: string | null,
 				callback?: () => void,
 			) => void
-		>,
-	) => void
-	setUpdateToPlayModal: (
-		ref: ModalRef<
-			(instance: GameInstance, activeVersionId: string | null, callback?: () => void) => void
 		>,
 	) => void
 	setAddServerToInstanceModal: (
@@ -74,6 +70,7 @@ export function createServerInstall(opts: {
 	router: Router
 	handleError: (err: unknown) => void
 	popupNotificationManager: AbstractPopupNotificationManager
+	confirmServerVersion: (request: ServerVersionPromptRequest) => Promise<boolean>
 }): ServerInstallContext {
 	const installingServerProjects = ref<string[]>([])
 
@@ -83,9 +80,6 @@ export function createServerInstall(opts: {
 			modpackVersionId: string | null,
 			callback?: () => void,
 		) => void
-	> | null = null
-	let updateToPlayModalRef: ModalRef<
-		(instance: GameInstance, activeVersionId: string | null, callback?: () => void) => void
 	> | null = null
 	let addServerToInstanceModalRef: ModalRef<
 		(serverName: string, serverAddress: string) => void
@@ -140,14 +134,6 @@ export function createServerInstall(opts: {
 		return instanceId
 	}
 
-	async function updateVanillaGameVersion(instance: GameInstance, targetGameVersion: string) {
-		if (instance.game_version === targetGameVersion) return
-
-		await edit(instance.id, { game_version: targetGameVersion })
-		const job = await install_existing_instance(instance.id, false)
-		await wait_for_install_job(job.job_id)
-	}
-
 	function showModpackInstallSuccess(project: GameInstance, serverAddress: string | null) {
 		opts.popupNotificationManager.addPopupNotification({
 			title: 'Install complete',
@@ -177,41 +163,6 @@ export function createServerInstall(opts: {
 				{
 					label: 'Instance',
 					action: () => opts.router.push(`/instance/${encodeURIComponent(project.id)}`),
-				},
-			],
-			autoCloseMs: null,
-		})
-	}
-
-	function showUpdateSuccess(instance: GameInstance, serverAddress: string | null) {
-		opts.popupNotificationManager.addPopupNotification({
-			title: 'Update complete',
-			text: `${instance.name} has been updated and is ready to play.`,
-			type: 'success',
-			buttons: [
-				...(serverAddress
-					? [
-							{
-								label: 'Launch game',
-								action: async () => {
-									try {
-										if (serverAddress) await start_join_server(instance.id, serverAddress)
-										trackEvent('InstanceStart', {
-											loader: instance.loader,
-											game_version: instance.game_version,
-											source: 'ServerProject',
-										})
-									} catch (err) {
-										handleSevereError(err, { instanceId: instance.id })
-									}
-								},
-								color: 'brand' as const,
-							},
-						]
-					: []),
-				{
-					label: 'Instance',
-					action: () => opts.router.push(`/instance/${encodeURIComponent(instance.id)}`),
 				},
 			],
 			autoCloseMs: null,
@@ -267,11 +218,10 @@ export function createServerInstall(opts: {
 
 	/**
 	 * Handles logic when clicking "Play" on a server project. This includes:
-	 * - Checking if need to install modpack content. If so, opens install to play modal
-	 * - Checking if need to update modpack content. If so, open update to play modal
-	 * - Checking if need to create instance for vanilla server. If so, creates instance.
-	 * - Adding server to worlds list if not already there
-	 * - Joining server
+	 * - Installing modpack content if no instance exists, opening the install modal
+	 * - Creating an instance for a vanilla server if none exists
+	 * - Adding the server to the worlds list if not already there
+	 * - Joining the server with the installed instance version
 	 */
 	async function playServerProject(projectId: string) {
 		const [project, projectV3] = await Promise.all([
@@ -322,26 +272,16 @@ export function createServerInstall(opts: {
 
 		if (!instance) return
 
-		await ensureManagedServerWorldExists(instance.id, project.title, serverAddress)
+		const target: LinkedServerTarget = {
+			address: serverAddress,
+			kind: content?.kind ?? null,
+			versionId: modpackVersionId,
+			gameVersion: recommendedGameVersion ?? null,
+		}
+		const mismatch = getServerVersionMismatch(instance, target)
+		if (mismatch && !(await opts.confirmServerVersion({ instance, target, mismatch }))) return
 
-		// Update existing instance if needed
-		if (isModpack && instance.link?.version_id !== modpackVersionId) {
-			updateToPlayModalRef?.show(instance, modpackVersionId, () => {
-				showUpdateSuccess(instance, serverAddress)
-			})
-			return
-		}
-		if (isVanilla && instance.game_version !== recommendedGameVersion) {
-			if (installingServerProjects.value.includes(projectId)) return
-			startInstallingServer(projectId)
-			try {
-				await updateVanillaGameVersion(instance, recommendedGameVersion)
-				showUpdateSuccess(instance, serverAddress)
-			} finally {
-				stopInstallingServer(projectId)
-			}
-			return
-		}
+		await ensureManagedServerWorldExists(instance.id, project.title, serverAddress)
 
 		// Join server
 		try {
@@ -365,9 +305,6 @@ export function createServerInstall(opts: {
 		playServerProject,
 		setInstallToPlayModal(ref) {
 			installToPlayModalRef = ref
-		},
-		setUpdateToPlayModal(ref) {
-			updateToPlayModalRef = ref
 		},
 		setAddServerToInstanceModal(ref) {
 			addServerToInstanceModalRef = ref

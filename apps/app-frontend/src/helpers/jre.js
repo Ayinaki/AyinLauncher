@@ -49,3 +49,8 @@ export async function auto_install_java(javaVersion) {
 export async function get_max_memory() {
 	return await invoke('plugin:jre|jre_get_max_memory')
 }
+
+// Get currently available memory in KiB
+export async function get_available_memory() {
+	return await invoke('plugin:jre|jre_get_available_memory')
+}
