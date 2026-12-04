@@ -15,6 +15,7 @@ import dayjs from 'dayjs'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import LaunchAccountMenu from '@/components/ui/LaunchAccountMenu.vue'
 import MinecraftText from '@/components/ui/MinecraftText.vue'
 import { trackEvent } from '@/helpers/analytics'
 import { process_listener } from '@/helpers/events'
@@ -47,6 +48,15 @@ const props = defineProps({
 
 const playing = ref(false)
 const loading = ref(false)
+const stopping = ref(false)
+const accountLaunching = ref(false)
+const runningProcesses = ref<Array<{ uuid: string; account_id?: string; account_name?: string }>>(
+	[],
+)
+const runningCount = computed(() => runningProcesses.value.length)
+const runningAccountIds = computed(() =>
+	runningProcesses.value.map((process) => process.account_id).filter((id): id is string => !!id),
+)
 const modLoading = computed(
 	() =>
 		loading.value ||
@@ -63,9 +73,24 @@ const seeInstance = async () => {
 }
 
 const checkProcess = async () => {
-	const runningProcesses = await get_by_instance_id(props.instance.id).catch(handleError)
+	const processes = await get_by_instance_id(props.instance.id).catch(handleError)
 
-	playing.value = runningProcesses.length > 0
+	runningProcesses.value = Array.isArray(processes) ? processes : []
+	playing.value = runningProcesses.value.length > 0
+}
+
+const launchAccount = async (accountId: string) => {
+	accountLaunching.value = true
+	try {
+		await run(props.instance.id, null, accountId)
+		await checkProcess()
+		return true
+	} catch (err) {
+		handleSevereError(err, { instanceId: props.instance.id })
+		return false
+	} finally {
+		accountLaunching.value = false
+	}
 }
 
 const play = async (e, context) => {
@@ -81,13 +106,21 @@ const play = async (e, context) => {
 			})
 		})
 	loading.value = false
+	await checkProcess()
 }
 
 const stop = async (e, context) => {
 	e?.stopPropagation()
-	playing.value = false
+	if (stopping.value) return
 
-	await kill(props.instance.id).catch(handleError)
+	stopping.value = true
+	playing.value = false
+	try {
+		await kill(props.instance.id).catch(handleError)
+		await checkProcess()
+	} finally {
+		stopping.value = false
+	}
 
 	trackEvent('InstanceStop', {
 		loader: props.instance.loader,
@@ -140,8 +173,8 @@ const currentEvent = ref(null)
 const unlisten = await process_listener((e) => {
 	if (e.instance_id === props.instance.id) {
 		currentEvent.value = e.event
-		if (e.event === 'finished') {
-			playing.value = false
+		if (e.event === 'launched' || e.event === 'finished') {
+			void checkProcess()
 		}
 	}
 })
@@ -172,12 +205,33 @@ const getIconUrl = (path: string | null | undefined): string | undefined => {
 			<div class="h-full flex items-center font-bold text-contrast leading-normal">
 				<span class="line-clamp-2"><MinecraftText :text="instance.name" /></span>
 			</div>
-			<div class="flex items-center">
-				<ButtonStyled v-if="playing" color="red" circular @mousehover="checkProcess">
-					<button v-tooltip="'Stop'" @click="(e) => stop(e, 'InstanceCard')">
-						<StopCircleIcon />
-					</button>
-				</ButtonStyled>
+			<div class="flex items-center gap-1">
+				<template v-if="playing">
+					<span
+						v-if="runningCount > 1"
+						v-tooltip="`Playing on ${runningCount} accounts`"
+						class="rounded-full bg-surface-5 px-1.5 py-0.5 text-xs font-semibold text-secondary whitespace-nowrap"
+					>
+						Playing ({{ runningCount }})
+					</span>
+					<ButtonStyled color="red" circular @mousehover="checkProcess">
+						<button
+							v-tooltip="'Stop'"
+							:disabled="stopping || accountLaunching"
+							@click="(e) => stop(e, 'InstanceCard')"
+						>
+							<StopCircleIcon />
+						</button>
+					</ButtonStyled>
+					<LaunchAccountMenu
+						compact
+						:instance-id="instance.id"
+						:running-account-ids="runningAccountIds"
+						:launch-account="launchAccount"
+						:disabled="stopping || accountLaunching"
+						@launched="checkProcess"
+					/>
+				</template>
 				<ButtonStyled v-else-if="modLoading" color="standard" circular>
 					<button v-tooltip="'Instance is loading...'" disabled>
 						<SpinnerIcon class="animate-spin" />
@@ -230,6 +284,7 @@ const getIconUrl = (path: string | null | undefined): string | undefined => {
 		<div v-if="playing" class="playing-badge">
 			<span class="playing-dot"></span>
 			Playing
+			<span v-if="runningCount > 1">({{ runningCount }})</span>
 		</div>
 
 		<div class="card-header">
@@ -268,15 +323,25 @@ const getIconUrl = (path: string | null | undefined): string | undefined => {
 		</div>
 
 		<div class="card-footer">
-			<button
-				v-if="playing"
-				v-tooltip="'Stop'"
-				class="primary-action stop-action"
-				@click.stop="(e) => stop(e, 'InstanceCard')"
-			>
-				<StopCircleIcon />
-				<span>Stop</span>
-			</button>
+			<div v-if="playing" class="flex items-center gap-2">
+				<button
+					v-tooltip="'Stop'"
+					class="primary-action stop-action min-w-0 flex-1"
+					:disabled="stopping || accountLaunching"
+					@click.stop="(e) => stop(e, 'InstanceCard')"
+				>
+					<StopCircleIcon />
+					<span>Stop</span>
+				</button>
+				<LaunchAccountMenu
+					compact
+					:instance-id="instance.id"
+					:running-account-ids="runningAccountIds"
+					:launch-account="launchAccount"
+					:disabled="stopping || accountLaunching"
+					@launched="checkProcess"
+				/>
+			</div>
 			<button v-else-if="modLoading || installing" class="primary-action" disabled>
 				<SpinnerIcon class="animate-spin" />
 				<span>{{ installing ? 'Installing…' : 'Starting…' }}</span>

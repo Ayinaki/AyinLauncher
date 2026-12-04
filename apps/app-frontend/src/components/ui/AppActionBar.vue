@@ -38,6 +38,9 @@
 					>
 						<MinecraftText :text="selectedProcess.instance.name" />
 					</router-link>
+					<span v-if="selectedProcess.account_name" class="text-xs text-white/80">
+						{{ selectedProcess.account_name }}
+					</span>
 					<Dropdown
 						v-if="currentProcesses.length > 1"
 						placement="bottom"
@@ -80,6 +83,9 @@
 										<OnlineIndicatorIcon />
 										<span class="mr-auto text-contrast flex items-center gap-2">
 											<MinecraftText :text="process.instance.name" />
+											<span v-if="process.account_name" class="text-xs text-secondary">
+												{{ process.account_name }}
+											</span>
 											<StarIcon v-if="process.uuid === selectedProcess.uuid" class="text-orange" />
 										</span>
 									</button>
@@ -174,6 +180,8 @@ const showInstances = ref(false)
 interface RunningProcess {
 	uuid: string
 	instance_id: string
+	account_id?: string
+	account_name?: string
 	instance: GameInstance
 }
 
@@ -239,7 +247,12 @@ const refresh = async () => {
 	const processes = ((await getRunningProcesses().catch((error) => {
 		handleError(error)
 		return []
-	})) ?? []) as Array<{ uuid: string; instance_id: string }>
+	})) ?? []) as Array<{
+		uuid: string
+		instance_id: string
+		account_id?: string
+		account_name?: string
+	}>
 	const instanceIds = processes.map((process) => process.instance_id)
 	const instances: GameInstance[] = await getInstances(instanceIds).catch((error) => {
 		handleError(error)

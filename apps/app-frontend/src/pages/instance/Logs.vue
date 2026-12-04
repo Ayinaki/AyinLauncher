@@ -17,6 +17,7 @@ import { useRoute } from 'vue-router'
 import { useInstanceConsole } from '@/composables/useInstanceConsole'
 import { log_listener, process_listener } from '@/helpers/events.js'
 import { delete_logs_by_filename, get_output_by_filename } from '@/helpers/logs.js'
+import { get_by_instance_id } from '@/helpers/process'
 
 const client = injectModrinthClient()
 const { handleError } = injectNotificationManager()
@@ -201,20 +202,36 @@ if (!props.playing) {
 	void analyseForCrash()
 }
 
+function withAccountTag(message, accountName) {
+	if (!message || !accountName) return message
+	return message
+		.split('\n')
+		.map((line) => (line ? `[${accountName}] ${line}` : line))
+		.join('\n')
+}
+
 const unlistenLog = await log_listener((payload) => {
 	if (payload.instance_id !== instanceId.value) return
 
+	const message = withAccountTag(payload.message, payload.account_name)
 	if (payload.type === 'log4j') {
-		liveConsole.addLog4jEvent(payload)
+		liveConsole.addLog4jEvent({
+			...payload,
+			message,
+			throwable: withAccountTag(payload.throwable, payload.account_name),
+		})
 	} else if (payload.type === 'legacy') {
-		liveConsole.addLegacyLog(payload.message)
+		liveConsole.addLegacyLog(message)
 	}
 })
 
 const unlistenProcesses = await process_listener(async (e) => {
 	if (e.instance_id !== instanceId.value) return
 	if (e.event === 'launched') {
-		liveConsole.clear()
+		const processes = await get_by_instance_id(instanceId.value).catch(() => null)
+		if (Array.isArray(processes) && processes.length <= 1) {
+			liveConsole.clear()
+		}
 		invalidate()
 		selectedLogIndex.value = 0
 	}

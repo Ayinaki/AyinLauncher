@@ -54,12 +54,7 @@ pub async fn get_by_instance_id(
     instance_id: &str,
 ) -> crate::Result<Vec<ProcessMetadata>> {
     let state = State::get().await?;
-    let processes = state
-        .process_manager
-        .get_all()
-        .into_iter()
-        .filter(|x| x.instance_id == instance_id)
-        .collect();
+    let processes = state.process_manager.get_by_instance_id(instance_id);
     Ok(processes)
 }
 

@@ -117,12 +117,27 @@
 								Repair
 							</button>
 						</ButtonStyled>
-						<ButtonStyled v-else-if="playing === true" color="red" size="large">
-							<button :disabled="stopping" @click="stopInstance('InstancePage')">
-								<StopCircleIcon />
-								{{ stopping ? 'Stopping...' : 'Stop' }}
-							</button>
-						</ButtonStyled>
+						<div v-else-if="playing === true" class="flex items-center gap-2">
+							<span class="text-sm font-semibold text-secondary whitespace-nowrap">
+								Playing<span v-if="runningCount > 1"> ({{ runningCount }})</span>
+							</span>
+							<ButtonStyled color="red" size="large">
+								<button
+									:disabled="stopping || accountLaunching"
+									@click="stopInstance('InstancePage')"
+								>
+									<StopCircleIcon />
+									{{ stopping ? 'Stopping...' : 'Stop' }}
+								</button>
+							</ButtonStyled>
+							<LaunchAccountMenu
+								:instance-id="instance.id"
+								:running-account-ids="runningAccountIds"
+								:launch-account="startInstanceWithAccount"
+								:disabled="stopping || accountLaunching"
+								@launched="updatePlayState"
+							/>
+						</div>
 						<ButtonStyled
 							v-else-if="playing === false && loading === false && !isServerInstance"
 							color="brand"
@@ -304,6 +319,7 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ContextMenu from '@/components/ui/ContextMenu.vue'
+import LaunchAccountMenu from '@/components/ui/LaunchAccountMenu.vue'
 import MinecraftText from '@/components/ui/MinecraftText.vue'
 import InstanceSettingsModal from '@/components/ui/modal/InstanceSettingsModal.vue'
 import UpdateToPlayModal from '@/components/ui/modal/UpdateToPlayModal.vue'
@@ -349,9 +365,17 @@ window.addEventListener('online', () => {
 
 const instance = ref<GameInstance>()
 const playing = ref(false)
+const runningProcesses = ref<Array<{ uuid: string; account_id?: string; account_name?: string }>>(
+	[],
+)
+const runningCount = computed(() => runningProcesses.value.length)
+const runningAccountIds = computed(() =>
+	runningProcesses.value.map((process) => process.account_id).filter((id): id is string => !!id),
+)
 const loading = ref(false)
 const subpagePending = ref(false)
 const stopping = ref(false)
+const accountLaunching = ref(false)
 const updateToPlayModal = ref<InstanceType<typeof UpdateToPlayModal>>()
 
 useLoadingBarToken(subpagePending)
@@ -478,9 +502,10 @@ function fetchDeferredData(instanceId?: string) {
 
 async function updatePlayState() {
 	if (!route.params.id) return
-	const runningProcesses = await get_by_instance_id(route.params.id as string).catch(handleError)
+	const processes = await get_by_instance_id(route.params.id as string).catch(handleError)
 
-	playing.value = Array.isArray(runningProcesses) && runningProcesses.length > 0
+	runningProcesses.value = Array.isArray(processes) ? processes : []
+	playing.value = runningProcesses.value.length > 0
 }
 
 await fetchInstance()
@@ -548,34 +573,48 @@ if (instance.value) {
 
 const options = ref<InstanceType<typeof ContextMenu> | null>(null)
 
-const startInstance = async (context: string) => {
-	if (!instance.value) return
+const launchInstance = async (accountId: string | null, context: string): Promise<boolean> => {
+	const current = instance.value
+	if (!current) return false
 	if (updateToPlayModal.value?.hasUpdate) {
-		updateToPlayModal.value.show(instance.value)
-		return
+		updateToPlayModal.value.show(current)
+		return false
 	}
 
 	loading.value = true
 	try {
-		await run(route.params.id as string)
-		playing.value = true
+		await run(current.id, null, accountId)
+		await updatePlayState()
+		return true
 	} catch (err) {
-		handleSevereError(err, { instanceId: route.params.id as string })
-	}
-	loading.value = false
+		handleSevereError(err, { instanceId: current.id })
+		return false
+	} finally {
+		loading.value = false
 
-	trackEvent('InstanceStart', {
-		loader: instance.value.loader,
-		game_version: instance.value.game_version,
-		source: context,
-	})
+		trackEvent('InstanceStart', {
+			loader: current.loader,
+			game_version: current.game_version,
+			source: context,
+		})
+	}
+}
+
+const startInstance = (context: string) => launchInstance(null, context)
+const startInstanceWithAccount = async (accountId: string) => {
+	accountLaunching.value = true
+	try {
+		return await launchInstance(accountId, 'InstancePageMenu')
+	} finally {
+		accountLaunching.value = false
+	}
 }
 
 const stopInstance = async (context: string) => {
 	stopping.value = true
 	await kill(route.params.id as string).catch(handleError)
+	await updatePlayState()
 	stopping.value = false
-	playing.value = false
 
 	if (!instance.value) return
 	trackEvent('InstanceStop', {
@@ -714,8 +753,8 @@ const unlistenInstances = await instance_listener(
 )
 
 const unlistenProcesses = await process_listener((e: { event: string; instance_id: string }) => {
-	if (e.event === 'finished' && e.instance_id === route.params.id) {
-		playing.value = false
+	if (e.instance_id === route.params.id && (e.event === 'launched' || e.event === 'finished')) {
+		void updatePlayState()
 	}
 })
 

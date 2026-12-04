@@ -233,12 +233,14 @@ pub(super) static IN_FLIGHT_PROFILES: Mutex<
     >,
 > = Mutex::const_new(HashMap::with_hasher(BuildHasherDefault::new()));
 
-/// In-flight task deduplication for get_default_credential calls.
-static IN_FLIGHT_DEFAULT_CREDENTIAL: Mutex<
-    Option<
+/// In-flight task deduplication for credential refreshes, keyed by account.
+static IN_FLIGHT_CREDENTIALS: Mutex<
+    HashMap<
+        Uuid,
         tokio::sync::broadcast::Sender<Arc<crate::Result<Option<Credentials>>>>,
+        BuildHasherDefault<DefaultHasher>,
     >,
-> = Mutex::const_new(None);
+> = Mutex::const_new(HashMap::with_hasher(BuildHasherDefault::new()));
 
 const ONLINE_PROFILE_CACHE_MAX_AGE: std::time::Duration =
     std::time::Duration::from_secs(60);
@@ -278,6 +280,30 @@ impl Credentials {
         exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
     ) -> crate::Result<()> {
         self.refresh_internal(Some(exec), false).await
+    }
+
+    /// Refreshes the credential, but allows a launch to continue when the
+    /// network is unreachable or the request times out.
+    async fn refresh_allow_network_failure(
+        &mut self,
+        exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
+    ) -> crate::Result<()> {
+        match self.refresh(exec).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if let ErrorKind::MinecraftAuthenticationError(
+                    MinecraftAuthenticationError::Request {
+                        ref source, ..
+                    },
+                ) = *err.raw
+                    && (source.is_connect() || source.is_timeout())
+                {
+                    return Ok(());
+                }
+
+                Err(err)
+            }
+        }
     }
 
     async fn refresh_internal(
@@ -665,9 +691,23 @@ impl Credentials {
     pub async fn get_default_credential(
         exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
     ) -> crate::Result<Option<Credentials>> {
+        let Some(active) = Self::get_active(exec).await? else {
+            return Ok(None);
+        };
+
+        Self::get_credential(active.offline_profile.id, exec).await
+    }
+
+    /// Loads and refreshes the account with the given UUID without changing
+    /// which account is active.
+    #[tracing::instrument]
+    pub async fn get_credential(
+        user_id: Uuid,
+        exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
+    ) -> crate::Result<Option<Credentials>> {
         {
-            let mut guard = IN_FLIGHT_DEFAULT_CREDENTIAL.lock().await;
-            if let Some(tx) = guard.as_ref() {
+            let mut guard = IN_FLIGHT_CREDENTIALS.lock().await;
+            if let Some(tx) = guard.get(&user_id) {
                 let mut rx = tx.subscribe();
                 drop(guard);
                 if let Ok(res) = rx.recv().await {
@@ -683,16 +723,16 @@ impl Credentials {
                 }
             } else {
                 let (tx, _rx) = tokio::sync::broadcast::channel(1);
-                *guard = Some(tx);
+                guard.insert(user_id, tx);
             }
         }
 
-        let res = Self::get_default_credential_internal(exec).await;
+        let res = Self::get_credential_internal(user_id, exec).await;
         let shared = Arc::new(res);
 
         let tx_opt = {
-            let mut guard = IN_FLIGHT_DEFAULT_CREDENTIAL.lock().await;
-            guard.take()
+            let mut guard = IN_FLIGHT_CREDENTIALS.lock().await;
+            guard.remove(&user_id)
         };
         if let Some(tx) = tx_opt {
             let _ = tx.send(Arc::clone(&shared));
@@ -707,34 +747,54 @@ impl Credentials {
         }
     }
 
-    async fn get_default_credential_internal(
+    async fn get_credential_internal(
+        user_id: Uuid,
         exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
     ) -> crate::Result<Option<Credentials>> {
-        let credentials = Self::get_active(exec).await?;
+        let Some(mut creds) = Self::get_by_id(user_id, exec).await? else {
+            return Ok(None);
+        };
 
-        if let Some(mut creds) = credentials {
-            let res = creds.refresh(exec).await;
+        creds.refresh_allow_network_failure(exec).await?;
 
-            match res {
-                Ok(_) => Ok(Some(creds)),
-                Err(err) => {
-                    if let ErrorKind::MinecraftAuthenticationError(
-                        MinecraftAuthenticationError::Request {
-                            ref source,
-                            ..
-                        },
-                    ) = *err.raw
-                        && (source.is_connect() || source.is_timeout())
-                    {
-                        return Ok(Some(creds));
-                    }
+        Ok(Some(creds))
+    }
 
-                    Err(err)
+    async fn get_by_id(
+        user_id: Uuid,
+        exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
+    ) -> crate::Result<Option<Self>> {
+        let row: Option<(String, i64, String, String, String, i64)> =
+            sqlx::query_as(
+                "
+                SELECT
+                    uuid, active, username, access_token, refresh_token, expires
+                FROM minecraft_users
+                WHERE uuid = ?
+                ",
+            )
+            .bind(user_id.to_string())
+            .fetch_optional(exec)
+            .await?;
+
+        Ok(row.map(
+            |(uuid, active, username, access_token, refresh_token, expires)| {
+                Self {
+                    offline_profile: MinecraftProfile {
+                        id: Uuid::parse_str(&uuid).unwrap_or_default(),
+                        name: username,
+                        ..MinecraftProfile::default()
+                    },
+                    access_token,
+                    refresh_token,
+                    expires: Utc
+                        .timestamp_opt(expires, 0)
+                        .single()
+                        .unwrap_or_else(Utc::now),
+                    active: active == 1,
                 }
-            }
-        } else {
-            Ok(None)
-        }
+            },
+        ))
     }
 
     /// Fetches the currently selected credentials from the database without
@@ -1945,6 +2005,7 @@ fn generate_oauth_challenge() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
 
     #[test]
     fn expired_grant_response_is_classified_as_revoked() {
@@ -1973,6 +2034,53 @@ mod tests {
                 r#"{"token_type":"bearer","expires_in":86400,"access_token":"access","refresh_token":"refresh"}"#,
             )
             .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_by_id_reads_an_inactive_account() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("expected an in-memory database");
+        sqlx::migrate!()
+            .run(&pool)
+            .await
+            .expect("expected migrations to run");
+
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "
+            INSERT INTO minecraft_users
+                (uuid, active, username, access_token, refresh_token, expires)
+            VALUES (?, 0, ?, ?, ?, 0)
+            ",
+        )
+        .bind(id.to_string())
+        .bind("Alt")
+        .bind("access")
+        .bind("refresh")
+        .execute(&pool)
+        .await
+        .expect("expected the account row to insert");
+
+        let credential = Credentials::get_by_id(id, &pool)
+            .await
+            .expect("expected the account lookup to succeed")
+            .expect("expected the account to exist");
+
+        assert_eq!(credential.offline_profile.id, id);
+        assert_eq!(credential.offline_profile.name, "Alt");
+        assert_eq!(credential.access_token, "access");
+        assert_eq!(credential.refresh_token, "refresh");
+        assert!(!credential.active);
+
+        assert!(
+            Credentials::get_by_id(Uuid::new_v4(), &pool)
+                .await
+                .expect("expected a missing account lookup to succeed")
+                .is_none()
         );
     }
 }

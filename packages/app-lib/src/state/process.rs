@@ -105,6 +105,8 @@ impl ProcessManager {
         instance_id: &str,
         instance_path: &str,
         instance_name: &str,
+        account_id: Uuid,
+        account_name: &str,
         mut mc_command: Command,
         post_exit_command: Option<String>,
         logs_folder: PathBuf,
@@ -132,6 +134,8 @@ impl ProcessManager {
                 instance_id: instance_id.to_string(),
                 instance_path: instance_path.to_string(),
                 instance_name: instance_name.to_string(),
+                account_id,
+                account_name: account_name.to_string(),
             },
             child: mc_proc,
             rpc_server,
@@ -156,38 +160,65 @@ impl ProcessManager {
 
         let log_path = logs_folder.join(LAUNCHER_LOG_PATH);
 
-        clear_log_buffer(instance_id);
+        let is_first_process = self.get_by_instance_id(instance_id).is_empty();
+
+        if is_first_process {
+            clear_log_buffer(instance_id);
+        }
 
         {
-            let mut log_file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
+            let mut log_options = OpenOptions::new();
+            log_options.write(true).create(true);
+            if is_first_process {
+                log_options.truncate(true);
+            } else {
+                log_options.append(true);
+            }
+
+            let mut log_file = log_options
                 .open(&log_path)
                 .map_err(|e| IOError::with_path(e, &log_path))?;
 
             // Initialize with timestamp header
             let now = chrono::Local::now();
-            writeln!(
-                log_file,
-                "# Minecraft launcher log started at {}",
-                now.format("%Y-%m-%d %H:%M:%S")
-            )
-            .map_err(|e| IOError::with_path(e, &log_path))?;
-            writeln!(log_file, "# Instance: {instance_path} \n")
+            if is_first_process {
+                writeln!(
+                    log_file,
+                    "# Minecraft launcher log started at {}",
+                    now.format("%Y-%m-%d %H:%M:%S")
+                )
+                .map_err(|e| IOError::with_path(e, &log_path))?;
+                writeln!(log_file, "# Instance: {instance_path}")
+                    .map_err(|e| IOError::with_path(e, &log_path))?;
+            } else {
+                writeln!(
+                    log_file,
+                    "\n# Minecraft launcher log resumed at {}",
+                    now.format("%Y-%m-%d %H:%M:%S")
+                )
+                .map_err(|e| IOError::with_path(e, &log_path))?;
+            }
+            writeln!(log_file, "# Account: {account_name}")
                 .map_err(|e| IOError::with_path(e, &log_path))?;
             writeln!(log_file).map_err(|e| IOError::with_path(e, &log_path))?;
         }
+
+        push_log_line(
+            instance_id,
+            format!("# Launching with account: {account_name}"),
+        );
 
         if let Some(stdout) = stdout {
             let log_path_clone = log_path.clone();
 
             let instance_id = metadata.instance_id.clone();
             let instance_path = metadata.instance_path.clone();
+            let account_name = metadata.account_name.clone();
             tokio::spawn(async move {
                 Process::process_output(
                     &instance_id,
                     &instance_path,
+                    &account_name,
                     stdout,
                     log_path_clone,
                     xml_logging,
@@ -201,10 +232,12 @@ impl ProcessManager {
 
             let instance_id = metadata.instance_id.clone();
             let instance_path = metadata.instance_path.clone();
+            let account_name = metadata.account_name.clone();
             tokio::spawn(async move {
                 Process::process_output(
                     &instance_id,
                     &instance_path,
+                    &account_name,
                     stderr,
                     log_path_clone,
                     xml_logging,
@@ -216,6 +249,7 @@ impl ProcessManager {
         tokio::spawn(Process::sequential_process_manager(
             instance_id.to_string(),
             instance_path.to_string(),
+            metadata.account_name.clone(),
             post_exit_command,
             metadata.uuid,
         ));
@@ -246,6 +280,28 @@ impl ProcessManager {
             .iter()
             .map(|x| x.value().metadata.clone())
             .collect()
+    }
+
+    pub fn get_by_instance_id(
+        &self,
+        instance_id: &str,
+    ) -> Vec<ProcessMetadata> {
+        self.processes
+            .iter()
+            .filter(|x| x.value().metadata.instance_id == instance_id)
+            .map(|x| x.value().metadata.clone())
+            .collect()
+    }
+
+    pub fn is_playtime_owner(&self, instance_id: &str, uuid: Uuid) -> bool {
+        playtime_owner(
+            self.processes
+                .iter()
+                .filter(|x| x.value().metadata.instance_id == instance_id)
+                .map(|x| {
+                    (x.value().metadata.uuid, x.value().metadata.start_time)
+                }),
+        ) == Some(uuid)
     }
 
     pub fn try_wait(
@@ -285,7 +341,19 @@ pub struct ProcessMetadata {
     pub instance_id: String,
     pub instance_path: String,
     pub instance_name: String,
+    pub account_id: Uuid,
+    pub account_name: String,
     pub start_time: DateTime<Utc>,
+}
+
+/// The process that owns playtime accounting for an instance. With several
+/// clients running the same instance, only the oldest one adds wall-clock time.
+fn playtime_owner(
+    processes: impl Iterator<Item = (Uuid, DateTime<Utc>)>,
+) -> Option<Uuid> {
+    processes
+        .min_by_key(|(uuid, start_time)| (*start_time, *uuid))
+        .map(|(uuid, _)| uuid)
 }
 
 #[derive(Debug)]
@@ -310,6 +378,7 @@ impl Process {
     async fn process_output<R>(
         instance_id: &str,
         _instance_path: &str,
+        account_name: &str,
         reader: R,
         log_path: impl AsRef<Path>,
         xml_logging: bool,
@@ -436,6 +505,7 @@ impl Process {
 
                                 Self::emit_log4j_event(
                                     instance_id,
+                                    account_name,
                                     &current_event,
                                 );
                             }
@@ -480,6 +550,7 @@ impl Process {
 
                                     Self::emit_log4j_event(
                                         instance_id,
+                                        account_name,
                                         &current_event,
                                     );
                                 }
@@ -506,7 +577,11 @@ impl Process {
                                     e
                                 );
                             }
-                            Self::emit_legacy_log(instance_id, &text);
+                            Self::emit_legacy_log(
+                                instance_id,
+                                account_name,
+                                &text,
+                            );
                         }
                     }
                     Ok(Event::CData(e)) => {
@@ -533,7 +608,11 @@ impl Process {
                     if let Err(e) = Self::append_to_log_file(&log_path, &line) {
                         tracing::warn!("Failed to write to log file: {}", e);
                     }
-                    Self::emit_legacy_log(instance_id, line.trim_ascii_end());
+                    Self::emit_legacy_log(
+                        instance_id,
+                        account_name,
+                        line.trim_ascii_end(),
+                    );
                     if let Err(e) = Self::maybe_handle_old_server_join_logging(
                         instance_id,
                         line.trim_ascii_end(),
@@ -592,13 +671,20 @@ impl Process {
         ))
     }
 
-    fn emit_log4j_event(instance_id: &str, event: &Log4jEvent) {
+    fn emit_log4j_event(
+        instance_id: &str,
+        account_name: &str,
+        event: &Log4jEvent,
+    ) {
         if let Some(formatted) = Self::format_log4j_entry(event) {
-            push_log_line(instance_id, formatted.trim_end().to_string());
+            push_log_line(
+                instance_id,
+                format!("[{account_name}] {}", formatted.trim_end()),
+            );
         }
         if let Some(ref throwable) = event.throwable {
             for line in throwable.lines().filter(|l| !l.is_empty()) {
-                push_log_line(instance_id, line.to_string());
+                push_log_line(instance_id, format!("[{account_name}] {line}"));
             }
         }
 
@@ -609,6 +695,7 @@ impl Process {
                     "log",
                     LogPayload {
                         instance_id: instance_id.to_string(),
+                        account_name: account_name.to_string(),
                         event: LogEvent::Log4j(event.clone()),
                     },
                 );
@@ -616,12 +703,12 @@ impl Process {
         }
         #[cfg(not(feature = "tauri"))]
         {
-            let _ = (instance_id, event);
+            let _ = (instance_id, account_name, event);
         }
     }
 
-    fn emit_legacy_log(instance_id: &str, message: &str) {
-        push_log_line(instance_id, message.to_string());
+    fn emit_legacy_log(instance_id: &str, account_name: &str, message: &str) {
+        push_log_line(instance_id, format!("[{account_name}] {message}"));
 
         #[cfg(feature = "tauri")]
         {
@@ -630,6 +717,7 @@ impl Process {
                     "log",
                     LogPayload {
                         instance_id: instance_id.to_string(),
+                        account_name: account_name.to_string(),
                         event: LogEvent::Legacy {
                             message: message.to_string(),
                         },
@@ -639,7 +727,7 @@ impl Process {
         }
         #[cfg(not(feature = "tauri"))]
         {
-            let _ = (instance_id, message);
+            let _ = (instance_id, account_name, message);
         }
     }
 
@@ -749,19 +837,16 @@ impl Process {
     async fn sequential_process_manager(
         instance_id: String,
         instance_path: String,
+        account_name: String,
         post_exit_command: Option<String>,
         uuid: Uuid,
     ) -> crate::Result<()> {
         async fn update_playtime(
             last_updated_playtime: &mut Instant,
             instance_id: &str,
+            uuid: Uuid,
             force_update: bool,
         ) {
-            let elapsed = last_updated_playtime.elapsed().as_secs();
-            if elapsed == 0 || (!force_update && elapsed < 60) {
-                return;
-            }
-
             let state = match crate::State::get().await {
                 Ok(state) => state,
                 Err(e) => {
@@ -773,6 +858,21 @@ impl Process {
                     return;
                 }
             };
+
+            // Several clients may run the same instance. Only the oldest
+            // process counts wall-clock time; the others keep their marker
+            // fresh even before the 60 second interval so they cannot
+            // backfill the overlap after they take over.
+            if !state.process_manager.is_playtime_owner(instance_id, uuid) {
+                *last_updated_playtime = Instant::now();
+                return;
+            }
+
+            let elapsed = last_updated_playtime.elapsed().as_secs();
+            if elapsed == 0 || (!force_update && elapsed < 60) {
+                return;
+            }
+
             if let Err(e) =
                 crate::state::instances::commands::add_instance_recent_playtime(
                     instance_id,
@@ -810,9 +910,19 @@ impl Process {
             tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
 
             // Auto-update playtime every minute
-            update_playtime(&mut last_updated_playtime, &instance_id, false)
-                .await;
+            update_playtime(
+                &mut last_updated_playtime,
+                &instance_id,
+                uuid,
+                false,
+            )
+            .await;
         }
+
+        // Finish playtime accounting while this process is still registered
+        // so ownership is decided against the remaining clients.
+        update_playtime(&mut last_updated_playtime, &instance_id, uuid, true)
+            .await;
 
         state.process_manager.remove(uuid);
         emit_process(
@@ -823,27 +933,29 @@ impl Process {
         )
         .await?;
 
-        // Now fully complete- update playtime one last time
-        update_playtime(&mut last_updated_playtime, &instance_id, true).await;
+        let remaining_at_exit =
+            state.process_manager.get_by_instance_id(&instance_id);
 
-        // Publish play time update
-        // Allow failure, it will be stored locally and sent next time
-        // Sent in another thread as first call may take a couple seconds and hold up process ending
-        let playtime_instance_id = instance_id.clone();
-        tokio::spawn(async move {
-            if let Err(e) =
-                crate::api::instance::try_update_playtime_by_instance_id(
-                    &playtime_instance_id,
-                )
-                .await
-            {
-                tracing::warn!(
-                    "Failed to update playtime for instance {}: {}",
-                    playtime_instance_id,
-                    e
-                );
-            }
-        });
+        // Publish play time only once the instance had no clients left when
+        // this one exited. Allow failure, it will be stored locally and sent
+        // next time.
+        if remaining_at_exit.is_empty() {
+            let playtime_instance_id = instance_id.clone();
+            tokio::spawn(async move {
+                if let Err(e) =
+                    crate::api::instance::try_update_playtime_by_instance_id(
+                        &playtime_instance_id,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        "Failed to update playtime for instance {}: {}",
+                        playtime_instance_id,
+                        e
+                    );
+                }
+            });
+        }
 
         let logs_folder = state.directories.instance_logs_dir(&instance_path);
         let log_path = logs_folder.join(LAUNCHER_LOG_PATH);
@@ -851,28 +963,42 @@ impl Process {
         if log_path.exists()
             && let Err(e) = Process::append_to_log_file(
                 &log_path,
-                &format!("\n# Process exited with status: {mc_exit_status}\n"),
+                &format!(
+                    "\n# Account {account_name} exited with status: {mc_exit_status}\n"
+                ),
             )
         {
             tracing::warn!("Failed to write exit status to log file: {}", e);
         }
 
+        // Re-read the process list after the log write: a different account may
+        // have started while this client was exiting, and the cleanup below must
+        // not clear its friends status or steal focus from it.
+        let remaining = state.process_manager.get_by_instance_id(&instance_id);
+        let remaining_all = state.process_manager.get_all();
+
         let _ = state.discord_rpc.clear_to_default(true).await;
 
-        let _ = state.friends_socket.update_status(None).await;
+        let friend_status = remaining_all
+            .first()
+            .map(|process| process.instance_name.clone());
+        let _ = state.friends_socket.update_status(friend_status).await;
 
-        // If in tauri, window should show itself again after process exists if it was hidden
+        // If in tauri, restore the window only when no client is still running.
         #[cfg(feature = "tauri")]
         {
-            let window = crate::EventState::get_main_window().await?;
-            if let Some(window) = window {
-                window.unminimize()?;
-                window.set_focus()?;
+            if remaining_all.is_empty() {
+                let window = crate::EventState::get_main_window().await?;
+                if let Some(window) = window {
+                    window.unminimize()?;
+                    window.set_focus()?;
+                }
             }
         }
 
-        if mc_exit_status.success() {
+        if mc_exit_status.success() && remaining.is_empty() {
             // We do not wait on the post exist command to finish running! We let it spawn + run on its own.
+            // With several clients on one instance, the hook waits for the last one to exit.
             // This behaviour may be changed in the future
             if let Some(hook) = post_exit_command {
                 let mut cmd = shlex::split(&hook)
@@ -894,5 +1020,60 @@ impl Process {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn process(
+        account_id: Uuid,
+        account_name: &str,
+        start_time: DateTime<Utc>,
+    ) -> ProcessMetadata {
+        ProcessMetadata {
+            uuid: Uuid::new_v4(),
+            instance_id: "instance".to_string(),
+            instance_path: "instance-path".to_string(),
+            instance_name: "Instance".to_string(),
+            account_id,
+            account_name: account_name.to_string(),
+            start_time,
+        }
+    }
+
+    #[test]
+    fn playtime_owner_picks_the_oldest_process() {
+        let older =
+            process(Uuid::new_v4(), "Main", Utc::now() - Duration::seconds(10));
+        let newer = process(Uuid::new_v4(), "Alt", Utc::now());
+
+        assert_eq!(
+            playtime_owner(
+                [newer, older.clone()]
+                    .iter()
+                    .map(|process| (process.uuid, process.start_time))
+            ),
+            Some(older.uuid)
+        );
+    }
+
+    #[test]
+    fn playtime_owner_returns_none_without_processes() {
+        assert_eq!(
+            playtime_owner(std::iter::empty::<(Uuid, DateTime<Utc>)>()),
+            None
+        );
+    }
+
+    #[test]
+    fn process_metadata_serializes_account_fields() {
+        let metadata = process(Uuid::new_v4(), "Ayinaki", Utc::now());
+        let json = serde_json::to_value(&metadata).unwrap();
+
+        assert_eq!(json["account_id"], metadata.account_id.to_string());
+        assert_eq!(json["account_name"], "Ayinaki");
     }
 }

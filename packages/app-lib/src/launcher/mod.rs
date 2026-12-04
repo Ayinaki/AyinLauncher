@@ -29,12 +29,19 @@ use regex::Regex;
 use serde::Deserialize;
 use std::fmt::Write;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use tokio::process::Command;
+use uuid::Uuid;
 
 mod args;
 
 pub mod download;
 pub mod quick_play_version;
+
+/// Serializes the final launch check and process insertion so a double click
+/// cannot register the same instance and account twice.
+static LAUNCH_MUTEX: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 // All nones -> disallowed
 // 1+ true -> allowed
@@ -675,6 +682,26 @@ fn link_project_and_version(
     }
 }
 
+pub(crate) fn ensure_account_not_running(
+    instance_id: &str,
+    account_id: Uuid,
+    account_name: &str,
+    existing_processes: &[ProcessMetadata],
+) -> crate::Result<()> {
+    if let Some(process) = existing_processes
+        .iter()
+        .find(|process| process.account_id == account_id)
+    {
+        return Err(crate::ErrorKind::LauncherError(format!(
+            "Instance {instance_id} is already running with account {account_name} as process {}",
+            process.uuid
+        ))
+        .as_error());
+    }
+
+    Ok(())
+}
+
 #[tracing::instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 pub async fn launch_minecraft(
@@ -814,16 +841,17 @@ pub async fn launch_minecraft(
 
     let env_args = Vec::from(env_args);
 
-    // Check if instance has a running process, and reject running the command if it does
-    // Done late so a quick double call doesn't launch two instances
+    // Reject only the same account for this instance. A different account may
+    // launch another client from the same folder. The mutex is held through
+    // process insertion so a quick double call cannot register twice.
+    let _launch_guard = LAUNCH_MUTEX.lock().await;
     let existing_processes = process::get_by_instance_id(&instance.id).await?;
-    if let Some(process) = existing_processes.first() {
-        return Err(crate::ErrorKind::LauncherError(format!(
-            "Instance {} is already running as process {}",
-            instance.id, process.uuid
-        ))
-        .as_error());
-    }
+    ensure_account_not_running(
+        &instance.id,
+        credentials.offline_profile.id,
+        &credentials.offline_profile.name,
+        &existing_processes,
+    )?;
 
     let natives_dir = state.directories.version_natives_dir(&version_jar);
     if !natives_dir.exists() {
@@ -1079,6 +1107,8 @@ pub async fn launch_minecraft(
             &instance.id,
             &instance.path,
             &instance.name,
+            credentials.offline_profile.id,
+            &credentials.offline_profile.name,
             command,
             post_exit_hook,
             state.directories.instance_logs_dir(&instance.path),
@@ -1116,4 +1146,49 @@ pub async fn launch_minecraft(
             },
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn process(account_id: Uuid, account_name: &str) -> ProcessMetadata {
+        ProcessMetadata {
+            uuid: Uuid::new_v4(),
+            instance_id: "instance".to_string(),
+            instance_path: "instance-path".to_string(),
+            instance_name: "Instance".to_string(),
+            account_id,
+            account_name: account_name.to_string(),
+            start_time: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn account_guard_allows_a_different_account() {
+        let existing = vec![process(Uuid::new_v4(), "Main")];
+
+        assert!(
+            ensure_account_not_running(
+                "instance",
+                Uuid::new_v4(),
+                "Alt",
+                &existing,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn account_guard_rejects_the_same_account() {
+        let account_id = Uuid::new_v4();
+        let existing = vec![process(account_id, "Main")];
+
+        assert!(
+            ensure_account_not_running(
+                "instance", account_id, "Main", &existing,
+            )
+            .is_err()
+        );
+    }
 }

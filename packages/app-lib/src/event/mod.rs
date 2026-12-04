@@ -327,6 +327,7 @@ mod log_types {
     #[derive(Serialize, Clone)]
     pub struct LogPayload {
         pub instance_id: String,
+        pub account_name: String,
         #[serde(flatten)]
         pub event: LogEvent,
     }

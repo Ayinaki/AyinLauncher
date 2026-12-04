@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::process::Command;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub enum QuickPlayType {
@@ -22,13 +23,38 @@ pub enum QuickPlayType {
 pub async fn run(
     instance_id: &str,
     quick_play_type: QuickPlayType,
+    account_id: Option<Uuid>,
 ) -> crate::Result<ProcessMetadata> {
     let state = State::get().await?;
-    let default_account = Credentials::get_default_credential(&state.pool)
-        .await?
-        .ok_or_else(|| crate::ErrorKind::NoCredentialsError.as_error())?;
+    let account = match account_id {
+        Some(account_id) => {
+            Credentials::get_credential(account_id, &state.pool)
+                .await?
+                .ok_or_else(|| {
+                    crate::ErrorKind::LauncherError(format!(
+                        "Minecraft account {account_id} was not found"
+                    ))
+                    .as_error()
+                })?
+        }
+        None => Credentials::get_default_credential(&state.pool)
+            .await?
+            .ok_or_else(|| crate::ErrorKind::NoCredentialsError.as_error())?,
+    };
 
-    run_credentials(instance_id, &default_account, quick_play_type).await
+    // Fail before the Mojang session join when this account is already running
+    // the instance. The launch path repeats this check under its mutex, which
+    // closes the race for two launches that both arrive before either inserts.
+    let existing_processes =
+        state.process_manager.get_by_instance_id(instance_id);
+    crate::launcher::ensure_account_not_running(
+        instance_id,
+        account.offline_profile.id,
+        &account.offline_profile.name,
+        &existing_processes,
+    )?;
+
+    run_credentials(instance_id, &account, quick_play_type).await
 }
 
 #[tracing::instrument(skip(credentials))]

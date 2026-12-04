@@ -309,13 +309,14 @@ export async function get_pack_export_candidates(instanceId: string): Promise<st
 	return await invoke('plugin:instance|instance_get_pack_export_candidates', { instanceId })
 }
 
-// Run Minecraft using an instance
+// Run Minecraft using an instance, optionally with a specific account.
 // Returns PID of child
 export async function run(
 	instanceId: string,
 	serverAddress: string | null = null,
+	accountId: string | null = null,
 ): Promise<unknown> {
-	return await invoke('plugin:instance|instance_run', { instanceId, serverAddress })
+	return await invoke('plugin:instance|instance_run', { instanceId, serverAddress, accountId })
 }
 
 export async function kill(instanceId: string): Promise<void> {
