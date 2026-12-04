@@ -671,9 +671,10 @@ const sidebarSkinPreview = ref(null)
 command_listener(handleCommand)
 
 // Registered here, during synchronous setup, rather than in setupApp: setupApp only
-// runs after initialize_state resolves, by which point AccountsCard may already have
-// triggered an auto sign-out via get_default_user. The signed-out event is
-// fire-and-forget, so the listener must be live before any account refresh can emit it.
+// runs after initialize_state resolves, by which point any credential use (the
+// sidebar's skin fetch, for example) may already have detected a revoked sign-in.
+// The signed-out event is fire-and-forget, so the listener must be live before the
+// first credential refresh can emit it.
 minecraft_auth_signed_out_listener((e) => {
 	error.showError(new Error(e.message))
 	// The backend has already removed the account; refresh the sidebar so it does

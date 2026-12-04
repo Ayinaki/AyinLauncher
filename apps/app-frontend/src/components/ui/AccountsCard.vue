@@ -142,33 +142,56 @@ const defaultUser = ref<string | undefined>()
 const equippedSkin = ref<Skin | null>(null)
 const headUrlCache = ref(new Map<string, string>())
 
+// Guards against overlapping skin refreshes (for example rapid account
+// switches) resolving out of order: only the latest call may write the avatar.
+let skinRefreshToken = 0
+
 async function refreshValues() {
-	defaultUser.value = await get_default_user().catch(handleError)
-	const userList = await users().catch(handleError)
+	const [user, userList] = await Promise.all([
+		get_default_user().catch(handleError),
+		users().catch(handleError),
+	])
+	defaultUser.value = user
 	accounts.value = Array.isArray(userList) ? [...userList] : []
 	accounts.value.sort((a, b) => (a.profile?.name ?? '').localeCompare(b.profile?.name ?? ''))
 
+	// The equipped skin can require a Mojang request, so it must not hold up the
+	// account list. It fills in the avatar once it resolves.
+	void refreshEquippedSkin()
+}
+
+async function refreshEquippedSkin() {
+	const token = ++skinRefreshToken
+
 	try {
 		const skins = await get_available_skins()
-		equippedSkin.value = skins.find((skin) => skin.is_equipped) ?? null
 
-		if (equippedSkin.value) {
+		if (token !== skinRefreshToken) return
+
+		const skin = skins.find((candidate) => candidate.is_equipped) ?? null
+		equippedSkin.value = skin
+
+		if (skin) {
 			try {
-				const headUrl = await getPlayerHeadUrl(equippedSkin.value)
-				headUrlCache.value = new Map(headUrlCache.value).set(
-					equippedSkin.value.texture_key,
-					headUrl,
-				)
+				const headUrl = await getPlayerHeadUrl(skin)
+
+				if (token !== skinRefreshToken) return
+
+				headUrlCache.value = new Map(headUrlCache.value).set(skin.texture_key, headUrl)
 			} catch (error) {
 				console.warn('Failed to get head render for equipped skin:', error)
 			}
 		}
 	} catch {
-		equippedSkin.value = null
+		if (token === skinRefreshToken) {
+			equippedSkin.value = null
+		}
 	}
 }
 
 async function setEquippedSkin(skin: Skin) {
+	// This is a newer truth than any refresh already in flight.
+	skinRefreshToken++
 	equippedSkin.value = skin
 
 	try {

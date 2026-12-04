@@ -12,7 +12,13 @@ pub async fn check_reachable() -> crate::Result<()> {
         .get("https://sessionserver.mojang.com/session/minecraft/hasJoined")
         .send()
         .await?;
-    if resp.status() == StatusCode::NO_CONTENT {
+    // A rate-limited session server is still reachable. Treating 429 as an
+    // outage would pin the "cannot reach authentication servers" banner for
+    // the whole refetch interval after a transient burst.
+    if matches!(
+        resp.status(),
+        StatusCode::NO_CONTENT | StatusCode::TOO_MANY_REQUESTS
+    ) {
         return Ok(());
     }
     resp.error_for_status()?;
@@ -40,15 +46,9 @@ pub async fn finish_login(
 pub async fn get_default_user() -> crate::Result<Option<uuid::Uuid>> {
     let state = State::get().await?;
 
-    let user = match Credentials::get_active(&state.pool).await {
-        Ok(user) => user,
-        // The revoked account was just removed. The frontend is told about this out
-        // of band by the `minecraft_auth_signed_out` event, so surfacing the raw
-        // error here too would only add a redundant generic toast on startup; from
-        // this getter's point of view there is simply no default user anymore.
-        Err(err) if err.is_signed_out() => None,
-        Err(err) => return Err(err),
-    };
+    // Read-only: an expired token is refreshed by the first caller that needs
+    // one, not by this lookup, so the sidebar can show the account immediately.
+    let user = Credentials::get_active(&state.pool).await?;
 
     Ok(user.map(|user| user.offline_profile.id))
 }

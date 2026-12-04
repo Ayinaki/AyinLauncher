@@ -25,9 +25,7 @@ use std::io;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Mutex;
-use tokio::task;
 use url::Url;
 use uuid::Uuid;
 
@@ -207,6 +205,13 @@ pub(super) enum ProfileCacheEntry {
         likely_expired_token: String,
         last_attempt: Instant,
     },
+    /// A profile fetch that Mojang rate limited, holding the last known
+    /// profile so it can still be served while we stop hitting the endpoint.
+    RateLimited {
+        stale: Option<Arc<MinecraftProfile>>,
+        likely_expired_token: String,
+        last_attempt: Instant,
+    },
 }
 
 /// A thread-safe cache of online profiles, used to avoid fetching the
@@ -241,6 +246,8 @@ const ONLINE_PROFILE_LIVE_STATE_MAX_AGE: std::time::Duration =
     std::time::Duration::from_secs(5);
 const ONLINE_PROFILE_AUTH_ERROR_BACKOFF: std::time::Duration =
     std::time::Duration::from_secs(60);
+const ONLINE_PROFILE_RATE_LIMIT_BACKOFF: std::time::Duration =
+    std::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy)]
 enum OnlineProfileCacheIntent {
@@ -307,12 +314,11 @@ impl Credentials {
                 // reaching a caller that surfaces the sign-in modal. Two conditions
                 // gate the emit:
                 //   - only the call that actually removed the row emits, so
-                //     concurrent refreshes of the same account (e.g. the accounts
-                //     list and the default-user lookup both firing on startup) raise
-                //     the modal once;
-                //   - only the active account emits, since `get_all` refreshes every
-                //     stored row and pruning a stale inactive account should not tell
-                //     a still-signed-in user they were signed out.
+                //     concurrent refreshes of the same account (for example a
+                //     launch and a skin fetch both using the default credential)
+                //     raise the modal once;
+                //   - only the active account emits, so a refresh of any other
+                //     credential cannot sign the user out of the account they use.
                 // Ignore emit failures: the sign-out itself has already happened.
                 if removed > 0 && self.active {
                     let _ = crate::event::emit::emit_minecraft_auth_signed_out(
@@ -359,6 +365,13 @@ impl Credentials {
             + Duration::seconds(oauth_token.value.expires_in as i64);
 
         if let Some(exec) = exec {
+            // Update the display name while the token is known to be fresh, so
+            // a Mojang rename still reaches the account list on the next token
+            // refresh without putting a profile request in the list paths.
+            if let Some(profile) = self.online_profile().await {
+                self.offline_profile.name = profile.name.clone();
+            }
+
             self.upsert(exec).await?;
         }
 
@@ -418,6 +431,31 @@ impl Credentials {
                     ProfileCacheEntry::Hit(profile) => {
                         Some(Arc::clone(profile))
                     }
+                    // While backing off a rate limit, keep serving the last
+                    // known profile, but never pass it off as the result of an
+                    // explicit refresh.
+                    ProfileCacheEntry::RateLimited {
+                        stale,
+                        likely_expired_token,
+                        last_attempt,
+                    } if &self.access_token != likely_expired_token
+                        || Instant::now()
+                            .saturating_duration_since(*last_attempt)
+                            > ONLINE_PROFILE_RATE_LIMIT_BACKOFF =>
+                    {
+                        remove_cached_entry = true;
+                        stale.clone()
+                    }
+                    ProfileCacheEntry::RateLimited { stale, .. } => {
+                        return if matches!(
+                            cache_intent,
+                            OnlineProfileCacheIntent::RefreshFromMojang
+                        ) {
+                            None
+                        } else {
+                            stale.clone()
+                        };
+                    }
                     // Auth errors must be handled with a backoff strategy because it
                     // has been experimentally found that Mojang quickly rate limits
                     // the profile data endpoint on repeated attempts with bad auth
@@ -448,7 +486,14 @@ impl Credentials {
         };
 
         let uuid = self.offline_profile.id;
-        {
+        // An explicit refresh must observe Mojang's current state, so it never
+        // joins a fetch that was started earlier (possibly before a skin
+        // change) and never answers another caller's deduplicated request.
+        let dedupe = !matches!(
+            cache_intent,
+            OnlineProfileCacheIntent::RefreshFromMojang
+        );
+        if dedupe {
             let mut in_flight = IN_FLIGHT_PROFILES.lock().await;
             if let Some(tx) = in_flight.get(&uuid) {
                 let mut rx = tx.subscribe();
@@ -466,9 +511,11 @@ impl Credentials {
             .fetch_online_profile_internal(stale_profile, cache_intent)
             .await;
 
-        let mut in_flight = IN_FLIGHT_PROFILES.lock().await;
-        if let Some(tx) = in_flight.remove(&uuid) {
-            let _ = tx.send(res.clone());
+        if dedupe {
+            let mut in_flight = IN_FLIGHT_PROFILES.lock().await;
+            if let Some(tx) = in_flight.remove(&uuid) {
+                let _ = tx.send(res.clone());
+            }
         }
 
         res
@@ -546,6 +593,42 @@ impl Credentials {
                 );
 
                 None
+            }
+            // A 429 is not an authentication failure: the profile is very
+            // likely still valid, Mojang is just refusing more requests from
+            // this address. Serve the stale copy if there is one and back off,
+            // so a rate-limited startup cannot turn into a burst of profile
+            // retries (or an error toast) from every caller.
+            Err(
+                err @ MinecraftAuthenticationError::DeserializeResponse {
+                    status_code: StatusCode::TOO_MANY_REQUESTS,
+                    ..
+                },
+            ) => {
+                tracing::warn!(
+                    "Mojang rate limited the profile fetch for UUID {}, backing off: {err}",
+                    self.offline_profile.id
+                );
+
+                let stale = stale_profile.clone();
+                let mut profile_cache = PROFILE_CACHE.lock().await;
+                profile_cache.insert(
+                    self.offline_profile.id,
+                    ProfileCacheEntry::RateLimited {
+                        stale: stale_profile,
+                        likely_expired_token: self.access_token.clone(),
+                        last_attempt: Instant::now(),
+                    },
+                );
+
+                if matches!(
+                    cache_intent,
+                    OnlineProfileCacheIntent::RefreshFromMojang
+                ) {
+                    None
+                } else {
+                    stale
+                }
             }
             Err(err) => {
                 tracing::warn!(
@@ -654,12 +737,15 @@ impl Credentials {
         }
     }
 
-    /// Fetches the currently selected credentials from the database, attempting
-    /// to refresh them if they are expired.
+    /// Fetches the currently selected credentials from the database without
+    /// refreshing them.
     ///
-    /// Refresh failures are ignored so that stale credentials stay usable while
-    /// offline, except when they cause the account to be signed out, which is
-    /// reported as an [`Error::is_signed_out`](crate::Error::is_signed_out) error.
+    /// Keeping this a pure database read is what lets the account list and the
+    /// default-user lookup render immediately on startup, even while
+    /// Microsoft's endpoints are slow or rate limiting. Callers that need a
+    /// usable access token go through
+    /// [`get_default_credential`](Self::get_default_credential), which refreshes
+    /// and reports accounts whose saved sign-in was revoked.
     pub async fn get_active(
         exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
     ) -> crate::Result<Option<Self>> {
@@ -676,7 +762,7 @@ impl Credentials {
 
         Ok(match res {
             Some(x) => {
-                let mut credentials = Self {
+                let credentials = Self {
                     offline_profile: MinecraftProfile {
                         id: Uuid::parse_str(&x.uuid).unwrap_or_default(),
                         name: x.username,
@@ -691,18 +777,18 @@ impl Credentials {
                     active: x.active == 1,
                 };
 
-                if let Err(err) = credentials.refresh(exec).await
-                    && err.is_signed_out()
-                {
-                    return Err(err);
-                }
-
                 Some(credentials)
             }
             None => None,
         })
     }
 
+    /// Reads every stored account without refreshing tokens or fetching online
+    /// profiles, so listing accounts stays a single database query.
+    ///
+    /// Tokens are refreshed lazily by the call that needs one
+    /// ([`get_default_credential`](Self::get_default_credential)), which also
+    /// removes accounts whose saved sign-in Microsoft rejected.
     pub async fn get_all(
         exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
     ) -> crate::Result<DashMap<Uuid, Self>> {
@@ -717,12 +803,9 @@ impl Credentials {
         .await?;
 
         let map = DashMap::new();
-        for (i, x) in rows.into_iter().enumerate() {
-            if i > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            }
+        for x in rows {
             let uuid = Uuid::parse_str(&x.uuid).unwrap_or_default();
-            let mut credentials = Self {
+            let credentials = Self {
                 offline_profile: MinecraftProfile {
                     id: uuid,
                     name: x.username,
@@ -737,25 +820,24 @@ impl Credentials {
                 active: x.active == 1,
             };
 
-            if let Err(err) = credentials.refresh(exec).await
-                && err.is_signed_out()
-            {
-                continue;
-            }
-
             map.insert(uuid, credentials);
         }
 
         Ok(map)
     }
 
+    /// Writes this account to the database.
+    ///
+    /// Only the offline profile is used, so persisting credentials never makes
+    /// a network request. The username stored is the last one known from the
+    /// database or a recent profile fetch, which is what the account list
+    /// displays.
     pub async fn upsert(
         &self,
         exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite> + Copy,
     ) -> crate::Result<()> {
-        let profile = self.maybe_online_profile().await;
         let expires = self.expires.timestamp();
-        let uuid = profile.id.as_hyphenated().to_string();
+        let uuid = self.offline_profile.id.as_hyphenated().to_string();
 
         if self.active {
             sqlx::query!(
@@ -767,6 +849,8 @@ impl Credentials {
             .execute(exec)
             .await?;
         }
+
+        let username = self.offline_profile.name.as_str();
 
         sqlx::query!(
             "
@@ -781,7 +865,7 @@ impl Credentials {
             ",
             uuid,
             self.active,
-            profile.name,
+            username,
             self.access_token,
             self.refresh_token,
             expires,
@@ -820,33 +904,14 @@ impl Serialize for Credentials {
         &self,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        // Opportunistically hydrate the profile with its online data if possible for frontend
-        // consumption, transparently handling all the possible Tokio runtime states the current
-        // thread may be in the most efficient way
-        let profile = match Handle::try_current().ok() {
-            Some(runtime)
-                if runtime.runtime_flavor() == RuntimeFlavor::CurrentThread =>
-            {
-                runtime.block_on(self.maybe_online_profile())
-            }
-            Some(runtime) => task::block_in_place(|| {
-                runtime.block_on(self.maybe_online_profile())
-            }),
-            None => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_or_else(
-                    |_| {
-                        MaybeOnlineMinecraftProfile::Offline(
-                            &self.offline_profile,
-                        )
-                    },
-                    |runtime| runtime.block_on(self.maybe_online_profile()),
-                ),
-        };
-
+        // Serialize the offline profile only. This is the shape the frontend
+        // consumes (account UUID and last known username), and fetching the
+        // online profile here put a blocking Mojang round-trip inside every
+        // credentials IPC response. Serde serializes a Vec element by element,
+        // so that meant one profile request per stored account, each retried
+        // with backoff on 429, before the account list could render.
         let mut ser = serializer.serialize_struct("Credentials", 5)?;
-        ser.serialize_field("profile", &*profile)?;
+        ser.serialize_field("profile", &self.offline_profile)?;
         ser.serialize_field("access_token", &self.access_token)?;
         ser.serialize_field("refresh_token", &self.refresh_token)?;
         ser.serialize_field("expires", &self.expires)?;
