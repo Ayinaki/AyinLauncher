@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.0](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.4.0) (2026-12-04)
+
+### ✨ Features
+
+- Running instances now offer "Launch another account", so the same instance can stay open on two Minecraft accounts at once.
+
 ## [1.3.6](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.3.6) (2026-12-04)
 
 ### 🐛 Bugfixes
