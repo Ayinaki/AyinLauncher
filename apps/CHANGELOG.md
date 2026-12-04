@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.6](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.3.6) (2026-12-04)
+
+### 🐛 Bugfixes
+
+- Minecraft accounts now appear immediately on startup instead of waiting on Microsoft and Mojang requests, and a brief rate limit no longer shows an error before the list loads.
+
 ## [1.3.5](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.3.5) (2026-08-10)
 
 ### ✨ Features
