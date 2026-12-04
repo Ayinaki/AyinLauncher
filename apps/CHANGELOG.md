@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.5.0) (2026-12-04)
+
+### ✨ Features
+
+- Launching a second account from a server-linked instance now joins that server automatically.
+- Server-linked instances now launch with their installed version instead of waiting for the project to update; plain modpack instances still prompt to update before launching.
+- Launching a server-linked instance on a different version now asks whether to update or launch anyway, with a five-second wait before launching the installed version.
+- Singleplayer worlds can be backed up and restored from the Worlds page, and a restore keeps a fresh backup of the current world first.
+- Instance logs can be filtered by account on the live log.
+- Each instance now has an Overview tab with install status, mod count, playtime, last played, and running accounts.
+- The account picker now warns when system memory is low before starting another client, with an option to launch anyway.
+
 ## [1.4.0](https://github.com/Ayinaki/AyinLauncher/releases/tag/v1.4.0) (2026-12-04)
 
 ### ✨ Features
