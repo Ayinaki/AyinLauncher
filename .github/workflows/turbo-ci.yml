@@ -62,6 +62,8 @@ jobs:
 
   build:
     name: Lint and Test
+    # ubuntu-latest resolves to the pre-release 26.04 image, where rustc and ld crash.
+    # Keep this aligned with the Linux release build.
     runs-on: ubuntu-22.04
     needs: [skip-if-clean]
     if: ${{ needs.skip-if-clean.outputs.skip != 'true' }}
@@ -91,7 +93,7 @@ jobs:
           version: v3 # cache key, bumped for the Ubuntu 22.04 runner
 
       - name: Set up JDK 17
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: '17'
@@ -123,9 +125,6 @@ jobs:
           components: clippy, rustfmt
           cache: false
 
-      - name: Setup mold
-        uses: rui314/setup-mold@9c9c13bf4c3f1adef0cc596abc155580bcb04444 # v1 / Mold 2.41.0
-
       - name: Cache Cargo registry and index
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae #v5.0.5
         with:
@@ -133,7 +132,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cargo/bin
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Restore/Cache Rust target (deps only)
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae #v5.0.5
@@ -141,9 +140,9 @@ jobs:
           path: |
             target/*/deps/
             target/*/build/
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-rust-target-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-rust-target-
+            ${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-rust-target-
 
       - name: Setup binstall
         uses: cargo-bins/cargo-binstall@dc19f1e48450eefe5a29b8da6c6b00a87d730b37 # v1.18.1
